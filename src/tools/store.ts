@@ -1,0 +1,38 @@
+import type { BusinessConfig, ServiceDefinition } from '../types/business.js';
+import type { BookingRecord, HandoffRecord } from '../types/call.js';
+
+export interface BusinessStore {
+  getBusiness(businessId: string): Promise<BusinessConfig>;
+  getServices(businessId: string): Promise<ServiceDefinition[]>;
+  getAvailableSlots(businessId: string, serviceId: string, date: string): Promise<string[]>;
+  findNearestSlots(availableSlots: string[], preferredTime: string, count?: number): string[];
+  createBooking(params: {
+    businessId: string;
+    serviceId: string;
+    customerName: string;
+    callerPhone: string;
+    date: string;
+    time: string;
+  }): Promise<BookingRecord>;
+  findBookingsByPhone(businessId: string, callerPhone: string): Promise<BookingRecord[]>;
+  rescheduleBooking(params: {
+    businessId: string;
+    bookingId: string;
+    callerPhone: string;
+    newDate: string;
+    newTime: string;
+  }): Promise<BookingRecord>;
+  cancelBooking(params: {
+    businessId: string;
+    bookingId: string;
+    callerPhone: string;
+  }): Promise<BookingRecord>;
+  createHandoff(params: {
+    businessId: string;
+    callSid: string;
+    callerPhone: string;
+    reason: string;
+    summary: string;
+    status?: HandoffRecord['status'];
+  }): Promise<HandoffRecord>;
+}

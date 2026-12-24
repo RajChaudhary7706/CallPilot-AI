@@ -1,0 +1,104 @@
+import type { PrismaClient } from '@prisma/client';
+import type { BusinessConfig, ServiceDefinition } from '../types/business.js';
+import type { BookingRecord, HandoffRecord } from '../types/call.js';
+import type { BusinessStore } from '../tools/store.js';
+import { BusinessRepository } from '../db/repositories/business.repository.js';
+import { BookingRepository } from '../db/repositories/booking.repository.js';
+import { CallRepository } from '../db/repositories/call.repository.js';
+import { AvailabilityService } from '../services/availability.service.js';
+import { BookingService } from '../services/booking.service.js';
+import { HandoffService } from '../services/handoff.service.js';
+import { NotFoundError } from '../utils/errors.js';
+
+export class PrismaBusinessStore implements BusinessStore {
+  public readonly businessRepo: BusinessRepository;
+  public readonly bookingRepo: BookingRepository;
+  public readonly callRepo: CallRepository;
+  public readonly availabilityService: AvailabilityService;
+  public readonly bookingService: BookingService;
+  public readonly handoffService: HandoffService;
+
+  constructor(prisma: PrismaClient) {
+    this.businessRepo = new BusinessRepository(prisma);
+    this.bookingRepo = new BookingRepository(prisma);
+    this.callRepo = new CallRepository(prisma);
+    this.availabilityService = new AvailabilityService(this.businessRepo, this.bookingRepo);
+    this.bookingService = new BookingService(
+      this.businessRepo,
+      this.bookingRepo,
+      this.availabilityService,
+    );
+    this.handoffService = new HandoffService(this.businessRepo, this.callRepo);
+  }
+
+  public async getBusiness(businessId: string): Promise<BusinessConfig> {
+    const biz = await this.businessRepo.findById(businessId);
+    if (!biz) {
+      throw new NotFoundError(`Business not found: ${businessId}`, 'BUSINESS_NOT_FOUND');
+    }
+    return biz;
+  }
+
+  public async getServices(businessId: string): Promise<ServiceDefinition[]> {
+    return this.businessRepo.getServices(businessId);
+  }
+
+  public async getAvailableSlots(
+    businessId: string,
+    serviceId: string,
+    date: string,
+  ): Promise<string[]> {
+    return this.availabilityService.getAvailableSlots(businessId, serviceId, date);
+  }
+
+  public findNearestSlots(availableSlots: string[], preferredTime: string, count = 2): string[] {
+    return this.availabilityService.findNearestSlots(availableSlots, preferredTime, count);
+  }
+
+  public async createBooking(params: {
+    businessId: string;
+    serviceId: string;
+    customerName: string;
+    callerPhone: string;
+    date: string;
+    time: string;
+  }): Promise<BookingRecord> {
+    return this.bookingService.createBooking(params);
+  }
+
+  public async findBookingsByPhone(
+    businessId: string,
+    callerPhone: string,
+  ): Promise<BookingRecord[]> {
+    return this.bookingService.findBookingsByPhone(businessId, callerPhone);
+  }
+
+  public async rescheduleBooking(params: {
+    businessId: string;
+    bookingId: string;
+    callerPhone: string;
+    newDate: string;
+    newTime: string;
+  }): Promise<BookingRecord> {
+    return this.bookingService.rescheduleBooking(params);
+  }
+
+  public async cancelBooking(params: {
+    businessId: string;
+    bookingId: string;
+    callerPhone: string;
+  }): Promise<BookingRecord> {
+    return this.bookingService.cancelBooking(params);
+  }
+
+  public async createHandoff(params: {
+    businessId: string;
+    callSid: string;
+    callerPhone: string;
+    reason: string;
+    summary: string;
+    status?: HandoffRecord['status'];
+  }): Promise<HandoffRecord> {
+    return this.handoffService.requestHandoff(params);
+  }
+}

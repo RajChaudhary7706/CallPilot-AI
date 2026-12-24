@@ -1,0 +1,41 @@
+{
+  "name": "callpilot-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Multilingual AI phone receptionist powered by Twilio ConversationRelay, Fastify, Gemini, and MySQL",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/server.ts",
+    "start": "node dist/src/server.js",
+    "cli": "tsx src/cli.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:seed": "tsx prisma/seed.ts"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@fastify/formbody": "^9.0.2",
+    "@fastify/websocket": "^11.3.8",
+    "@google/genai": "^3.12.0",
+    "@prisma/client": "^6.19.3",
+    "dotenv": "^18.0.10",
+    "fastify": "^5.12.10",
+    "pino": "^10.4.0",
+    "twilio": "^6.4.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "pino-pretty": "^13.2.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

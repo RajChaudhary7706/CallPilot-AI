@@ -1,0 +1,128 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum BookingStatus {
+  confirmed
+  cancelled
+}
+
+enum BookingHistoryReason {
+  cancelled
+  rescheduled
+}
+
+enum HandoffStatus {
+  requested
+  transferred
+  callback_saved
+}
+
+model Business {
+  id         String           @id @db.VarChar(64)
+  name       String           @db.VarChar(120)
+  category   String           @db.VarChar(64)
+  phone      String           @unique @db.VarChar(24)
+  staffPhone String           @map("staff_phone") @db.VarChar(24)
+  timezone   String           @default("Asia/Kolkata") @db.VarChar(64)
+  hours      Json
+  faq        Json
+  createdAt  DateTime         @default(now()) @map("created_at")
+
+  services   Service[]
+  bookings   Booking[]
+  histories  BookingHistory[]
+  calls      Call[]
+
+  @@map("businesses")
+}
+
+model Service {
+  id         String    @id @db.VarChar(64)
+  businessId String    @map("business_id") @db.VarChar(64)
+  name       String    @db.VarChar(120)
+  aliases    Json
+  duration   Int       // Duration in minutes
+  price      Int       // Price in INR
+
+  business   Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  bookings   Booking[]
+
+  @@index([businessId])
+  @@map("services")
+}
+
+model Booking {
+  id           String           @id @db.VarChar(64)
+  businessId   String           @map("business_id") @db.VarChar(64)
+  serviceId    String           @map("service_id") @db.VarChar(64)
+  customerName String           @map("customer_name") @db.VarChar(120)
+  callerPhone  String           @map("caller_phone") @db.VarChar(24)
+  startsAt     DateTime         @map("starts_at")
+  // Canonical uniqueness lock: "<businessId>|<ISO_UTC>" while confirmed, NULL when cancelled.
+  // MySQL UNIQUE indexes allow multiple NULLs, so cancelled slots can be re-booked safely.
+  slotLockKey  String?          @unique @map("slot_lock_key") @db.VarChar(128)
+  status       BookingStatus    @default(confirmed)
+  createdAt    DateTime         @default(now()) @map("created_at")
+  updatedAt    DateTime         @updatedAt @map("updated_at")
+
+  business     Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  service      Service          @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  histories    BookingHistory[]
+
+  @@index([businessId, startsAt])
+  @@index([businessId, callerPhone])
+  @@map("bookings")
+}
+
+model BookingHistory {
+  id             String               @id @db.VarChar(64)
+  bookingId      String               @map("booking_id") @db.VarChar(64)
+  businessId     String               @map("business_id") @db.VarChar(64)
+  oldBookingData Json                 @map("old_booking_data")
+  reason         BookingHistoryReason
+  changedAt      DateTime             @default(now()) @map("changed_at")
+
+  booking        Booking              @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  business       Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+  @@index([businessId])
+  @@map("booking_history")
+}
+
+model Call {
+  id            String    @id @db.VarChar(64)
+  twilioCallSid String    @unique @map("twilio_call_sid") @db.VarChar(64)
+  businessId    String    @map("business_id") @db.VarChar(64)
+  callerPhone   String?   @map("caller_phone") @db.VarChar(24)
+  language      String    @default("hinglish") @db.VarChar(16)
+  summary       String?   @db.Text
+  startedAt     DateTime  @default(now()) @map("started_at")
+  endedAt       DateTime? @map("ended_at")
+
+  business      Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  handoffs      Handoff[]
+
+  @@index([businessId, startedAt])
+  @@map("calls")
+}
+
+model Handoff {
+  id        String        @id @db.VarChar(64)
+  callId    String        @map("call_id") @db.VarChar(64)
+  reason    String        @db.VarChar(255)
+  summary   String        @db.Text
+  status    HandoffStatus @default(requested)
+  createdAt DateTime      @default(now()) @map("created_at")
+
+  call      Call          @relation(fields: [callId], references: [id], onDelete: Cascade)
+
+  @@index([callId])
+  @@map("handoffs")
+}
