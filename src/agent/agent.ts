@@ -174,11 +174,16 @@ export class VoiceAgent {
       return this.handleBookingSelection(session, business, message, extraction, toolCalls, startMs);
     }
 
-    // 7. Apply extracted/parsed booking fields while preserving existing valid fields on corrections.
+    // 7. Handle reschedule explicitly BEFORE mergeBookingFields so original date/time stay preserved.
+    if (session.state === 'CONFIRM_RESCHEDULE') {
+      return this.handleRescheduleTurn(session, business, message, extraction, toolCalls, startMs);
+    }
+
+    // 8. Apply extracted/parsed booking fields while preserving existing valid fields on corrections.
     const previousServiceId = session.bookingDraft.serviceId;
     this.mergeBookingFields(session, business, message, extraction);
 
-    // 8. Handle confirmation states explicitly BEFORE switching intents.
+    // 9. Handle confirmation states explicitly BEFORE switching intents.
     if (session.state === 'CONFIRM_BOOKING') {
       const hasCorrectionField = Boolean(
         extraction.date || extraction.time || extraction.serviceQuery || extraction.customerName,
@@ -209,10 +214,6 @@ export class VoiceAgent {
         );
         return this.buildResult(session, reply, toolCalls, startMs);
       }
-    }
-
-    if (session.state === 'CONFIRM_RESCHEDULE') {
-      return this.handleRescheduleTurn(session, business, message, extraction, toolCalls, startMs);
     }
 
     if (session.state === 'CONFIRM_CANCELLATION') {
@@ -392,6 +393,9 @@ export class VoiceAgent {
         }
         if (typeof obj['language'] === 'string') {
           obj['language'] = obj['language'].trim().toLowerCase();
+        }
+        if (obj['serviceQuery'] && typeof obj['serviceQuery'] !== 'string') {
+          delete obj['serviceQuery'];
         }
       }
       const validated = ExtractionSchema.safeParse(rawParsed);

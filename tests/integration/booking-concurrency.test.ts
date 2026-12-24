@@ -1,14 +1,26 @@
+import dotenv from 'dotenv';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { PrismaClient } from '@prisma/client';
 import { PrismaBusinessStore } from '../../src/db/prisma-business-store.js';
-import { addDays, formatDateInTimezone } from '../../src/utils/time.js';
+import { addDays, formatDateInTimezone, getDayOfWeek } from '../../src/utils/time.js';
+
+dotenv.config();
 
 const hasDatabase = Boolean(process.env['DATABASE_URL']);
+
+function nextBusinessDay(offsetDays = 5): string {
+  let candidate = addDays(formatDateInTimezone(new Date(), 'Asia/Kolkata'), offsetDays);
+  // TechFix Repair Centre is closed on Sundays.
+  while (getDayOfWeek(candidate) === 'sunday') {
+    candidate = addDays(candidate, 1);
+  }
+  return candidate;
+}
 
 describe.skipIf(!hasDatabase)('Stage 2 MySQL + Prisma Integration', () => {
   let prisma: PrismaClient;
   let store: PrismaBusinessStore;
-  const testDate = addDays(formatDateInTimezone(new Date(), 'Asia/Kolkata'), 5);
+  const testDate = nextBusinessDay(5);
 
   beforeAll(async () => {
     prisma = new PrismaClient();
@@ -19,7 +31,11 @@ describe.skipIf(!hasDatabase)('Stage 2 MySQL + Prisma Integration', () => {
   afterAll(async () => {
     if (!prisma) return;
     await prisma.bookingHistory.deleteMany({
-      where: { businessId: { in: ['style-studio', 'techfix-repair'] } },
+      where: {
+        booking: {
+          callerPhone: { in: ['+919999000001', '+919999000002'] },
+        },
+      },
     });
     await prisma.booking.deleteMany({
       where: { callerPhone: { in: ['+919999000001', '+919999000002'] } },
