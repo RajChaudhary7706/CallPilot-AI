@@ -13,8 +13,10 @@ import { ToolRegistry } from './tools/registry.js';
 import type { BusinessStore } from './tools/store.js';
 import { CallSessionManager } from './twilio/call-session.js';
 import { registerTwilioRoutes } from './twilio/routes.js';
+import { registerDashboardRoutes } from './dashboard/routes.js';
 import { logger } from './utils/logger.js';
 import { getErrorMessage } from './utils/errors.js';
+import type { PrismaClient } from '@prisma/client';
 
 export interface BuildServerOptions {
   env?: AppEnv;
@@ -33,6 +35,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   let store: BusinessStore;
   let storeType: 'mysql' | 'mock' = 'mock';
   let callService: CallService | undefined;
+  let prismaClient: PrismaClient | undefined;
 
   if (options.store) {
     store = options.store;
@@ -47,6 +50,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
     try {
       const prisma = getPrismaClient();
       await prisma.$connect();
+      prismaClient = prisma;
       const prismaStore = new PrismaBusinessStore(prisma);
       store = prismaStore;
       callService = new CallService(prismaStore.callRepo);
@@ -105,6 +109,15 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
     validateSignature: env.TWILIO_VALIDATE_SIGNATURE,
     ...(env.PUBLIC_BASE_URL ? { publicBaseUrl: env.PUBLIC_BASE_URL } : {}),
     maxCallDurationMs: env.MAX_CALL_DURATION_MS,
+  });
+
+  await registerDashboardRoutes(app, {
+    store,
+    ...(prismaClient ? { prisma: prismaClient } : {}),
+    nodeEnv: env.NODE_ENV,
+    username: env.DASHBOARD_USERNAME,
+    ...(env.DASHBOARD_PASSWORD ? { password: env.DASHBOARD_PASSWORD } : {}),
+    ...(env.DASHBOARD_TOKEN_SECRET ? { tokenSecret: env.DASHBOARD_TOKEN_SECRET } : {}),
   });
 
   return app;

@@ -29,6 +29,7 @@ describe('Stage 3 Twilio Voice Webhook Integration', () => {
         TWILIO_AUTH_TOKEN: TEST_AUTH_TOKEN,
         TWILIO_VALIDATE_SIGNATURE: true,
         MAX_CALL_DURATION_MS: 300000,
+        DASHBOARD_USERNAME: 'admin',
       },
     });
     await app.ready();
@@ -162,6 +163,7 @@ describe('Stage 3 Twilio Voice Webhook Integration', () => {
         TWILIO_AUTH_TOKEN: TEST_AUTH_TOKEN,
         TWILIO_VALIDATE_SIGNATURE: false,
         MAX_CALL_DURATION_MS: 300000,
+        DASHBOARD_USERNAME: 'admin',
       },
     });
     await noBaseApp.ready();

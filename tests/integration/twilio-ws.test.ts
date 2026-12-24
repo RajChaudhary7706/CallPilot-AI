@@ -46,6 +46,7 @@ describe('Stage 4/5 ConversationRelay Live WebSocket Flow', () => {
         GEMINI_MODEL: 'gemini-2.5-flash',
         TWILIO_VALIDATE_SIGNATURE: false,
         MAX_CALL_DURATION_MS: 300000,
+        DASHBOARD_USERNAME: 'admin',
       },
     });
     await app.listen({ port: 0, host: '127.0.0.1' });

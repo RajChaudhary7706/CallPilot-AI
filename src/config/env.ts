@@ -28,6 +28,9 @@ const EnvSchema = z.object({
     .default('true')
     .transform((v) => v === 'true'),
   MAX_CALL_DURATION_MS: z.coerce.number().int().min(10000).default(5 * 60 * 1000),
+  DASHBOARD_USERNAME: z.string().min(1).default('admin'),
+  DASHBOARD_PASSWORD: z.string().optional(),
+  DASHBOARD_TOKEN_SECRET: z.string().optional(),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema> & {
