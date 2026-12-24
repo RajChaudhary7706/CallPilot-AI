@@ -383,8 +383,18 @@ export class VoiceAgent {
         ...(signal ? { signal } : {}),
       });
 
-      const parsedJson: unknown = JSON.parse(this.stripJsonFence(response.text));
-      const validated = ExtractionSchema.safeParse(parsedJson);
+      const rawParsed: unknown = JSON.parse(this.stripJsonFence(response.text));
+      // Normalize enum-like strings returned by LLMs (e.g. "Book Appointment" -> "book_appointment").
+      if (rawParsed && typeof rawParsed === 'object') {
+        const obj = rawParsed as Record<string, unknown>;
+        if (typeof obj['intent'] === 'string') {
+          obj['intent'] = obj['intent'].trim().toLowerCase().replace(/[\s-]+/g, '_');
+        }
+        if (typeof obj['language'] === 'string') {
+          obj['language'] = obj['language'].trim().toLowerCase();
+        }
+      }
+      const validated = ExtractionSchema.safeParse(rawParsed);
       if (!validated.success) {
         logger.warn({ issues: validated.error.issues }, 'LLM extraction JSON failed Zod validation');
         return base;

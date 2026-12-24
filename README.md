@@ -1,7 +1,5 @@
 # CallPilot AI
 
-**Multilingual AI Phone Receptionist** built for the **Twilio Voice AI Hackathon 2026–27 (Track 1: The Voice AI Agent)**.
-
 CallPilot AI answers incoming phone calls in **Hindi, English, and Hinglish**, switches languages naturally mid-call, handles caller interruptions, executes **real validated booking operations** across multiple businesses from a single codebase, and transfers callers to human staff with automatic callback fallback.
 
 ---

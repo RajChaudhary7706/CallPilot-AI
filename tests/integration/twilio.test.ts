@@ -148,4 +148,32 @@ describe('Stage 3 Twilio Voice Webhook Integration', () => {
     expect(dialRes.body).toContain('callback');
     expect(store.getHandoffs().some((h) => h.status === 'callback_saved')).toBe(true);
   });
+
+  it('builds valid TwiML URLs from request headers even without PUBLIC_BASE_URL', async () => {
+    const noBaseApp = await buildServer({
+      store,
+      useDatabase: false,
+      env: {
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        PORT: 3000,
+        HOST: '127.0.0.1',
+        GEMINI_MODEL: 'gemini-3.1-flash-lite',
+        TWILIO_AUTH_TOKEN: TEST_AUTH_TOKEN,
+        TWILIO_VALIDATE_SIGNATURE: false,
+        MAX_CALL_DURATION_MS: 300000,
+      },
+    });
+    await noBaseApp.ready();
+    const res = await noBaseApp.inject({
+      method: 'POST',
+      url: '/twilio/voice',
+      headers: { host: 'proxy.example.com', 'x-forwarded-proto': 'https' },
+      payload: { CallSid: 'CA_NOPUB', From: '+919876543210', To: '+911100000001' },
+    });
+    await noBaseApp.close();
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('wss://proxy.example.com/twilio/ws');
+  });
 });
