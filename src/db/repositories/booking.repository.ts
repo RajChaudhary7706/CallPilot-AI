@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import type { BookingHistoryRecord, BookingRecord } from '../../types/call.js';
+import { overlaps, type BusyInterval } from '../../services/slots.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../utils/errors.js';
 import { normalizePhoneNumber } from '../../utils/phone.js';
 import { formatDateInTimezone, toIsoInIndia } from '../../utils/time.js';
+
+// READ COMMITTED so the overlap query sees bookings committed while we waited for the lock.
+const TX_OPTIONS = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
 export function buildSlotLockKey(businessId: string, startsAtIso: string): string {
   return `${businessId}|${startsAtIso}`;
@@ -58,24 +62,40 @@ function isUniqueConstraintError(error: unknown): boolean {
 export class BookingRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
-  public async findConfirmedTimesForDate(
+  public async findBusyIntervals(
     businessId: string,
     date: string,
-    timezone = 'Asia/Kolkata',
-  ): Promise<Set<string>> {
-    const dayStart = new Date(`${date}T00:00:00+05:30`);
-    const dayEnd = new Date(`${date}T23:59:59+05:30`);
-
-    const rows = await this.prisma.booking.findMany({
+    excludeBookingId?: string,
+    client: Prisma.TransactionClient = this.prisma,
+  ): Promise<BusyInterval[]> {
+    const rows = await client.booking.findMany({
       where: {
         businessId,
         status: 'confirmed',
-        startsAt: { gte: dayStart, lte: dayEnd },
+        startsAt: {
+          gte: new Date(`${date}T00:00:00+05:30`),
+          lte: new Date(`${date}T23:59:59+05:30`),
+        },
+        ...(excludeBookingId ? { id: { not: excludeBookingId } } : {}),
       },
-      select: { startsAt: true },
+      select: { startsAt: true, service: { select: { duration: true } } },
     });
+    return rows.map((r) => ({ start: r.startsAt, durationMinutes: r.service.duration }));
+  }
 
-    return new Set(rows.map((r) => formatTimeInTimezone(r.startsAt, timezone)));
+  /**
+   * Serialises writers for one business until the transaction ends, so two callers
+   * cannot both pass the overlap check for intersecting times.
+   */
+  private async assertFree(
+    tx: Prisma.TransactionClient,
+    params: { businessId: string; date: string; startsAt: Date; duration: number; excludeId?: string },
+  ): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM businesses WHERE id = ${params.businessId} FOR UPDATE`;
+    const busy = await this.findBusyIntervals(params.businessId, params.date, params.excludeId, tx);
+    if (overlaps(params.startsAt, params.duration, busy)) {
+      throw new ConflictError('That time is already booked', 'SLOT_UNAVAILABLE');
+    }
   }
 
   public async createAtomic(params: {
@@ -104,6 +124,13 @@ export class BookingRepository {
           );
         }
 
+        await this.assertFree(tx, {
+          businessId: params.businessId,
+          date: params.date,
+          startsAt,
+          duration: service.duration,
+        });
+
         return tx.booking.create({
           data: {
             id: `bk_${randomUUID().slice(0, 12)}`,
@@ -117,7 +144,7 @@ export class BookingRepository {
           },
           include: { service: { select: { name: true, duration: true, price: true } } },
         });
-      });
+      }, TX_OPTIONS);
 
       return mapBookingRow(created, params.timezone);
     } catch (error) {
@@ -179,6 +206,14 @@ export class BookingRepository {
           throw new ConflictError('Only confirmed bookings can be rescheduled', 'INVALID_BOOKING_STATE');
         }
 
+        await this.assertFree(tx, {
+          businessId: params.businessId,
+          date: params.newDate,
+          startsAt: newStartsAt,
+          duration: existing.service.duration,
+          excludeId: existing.id,
+        });
+
         const oldSnapshot = mapBookingRow(existing, params.timezone);
         await tx.bookingHistory.create({
           data: {
@@ -198,7 +233,7 @@ export class BookingRepository {
           },
           include: { service: { select: { name: true, duration: true, price: true } } },
         });
-      });
+      }, TX_OPTIONS);
 
       return mapBookingRow(updated, params.timezone);
     } catch (error) {

@@ -5,12 +5,9 @@ import type { BusinessStore } from './store.js';
 import { getBusinessById } from '../config/businesses.js';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.js';
 import { normalizePhoneNumber } from '../utils/phone.js';
-import {
-  formatMinutesToTime,
-  getDayOfWeek,
-  parseTimeToMinutes,
-  toIsoInIndia,
-} from '../utils/time.js';
+import { parseTimeToMinutes, toIsoInIndia } from '../utils/time.js';
+import { computeFreeSlots } from '../services/slots.js';
+import type { CallbackRequestRecord, RepairRecord } from '../types/call.js';
 
 export interface MockStoreOptions {
   initialBookings?: BookingRecord[];
@@ -21,6 +18,8 @@ export class MockBusinessStore implements BusinessStore {
   private readonly bookings = new Map<string, BookingRecord>();
   private readonly history: BookingHistoryRecord[] = [];
   private readonly handoffs: HandoffRecord[] = [];
+  private readonly repairs: RepairRecord[] = [];
+  private readonly callbacks = new Map<string, CallbackRequestRecord>();
   private readonly simulateHumanAvailable: boolean;
 
   constructor(options: MockStoreOptions = {}) {
@@ -64,38 +63,16 @@ export class MockBusinessStore implements BusinessStore {
     businessId: string,
     serviceId: string,
     date: string,
+    excludeBookingId?: string,
   ): Promise<string[]> {
     const business = this.getBusinessOrThrow(businessId);
     const service = await this.getServiceOrThrow(businessId, serviceId);
-    const dayOfWeek = getDayOfWeek(date);
-    const range = business.hours[dayOfWeek];
-    if (!range) {
-      return [];
-    }
-
-    const openMin = parseTimeToMinutes(range.open);
-    const closeMin = parseTimeToMinutes(range.close);
-    const slotStep = service.durationMinutes;
-
-    const occupied = new Set<string>();
-    for (const booking of this.bookings.values()) {
-      if (
-        booking.businessId === businessId &&
-        booking.date === date &&
-        booking.status === 'confirmed'
-      ) {
-        occupied.add(booking.time);
-      }
-    }
-
-    const slots: string[] = [];
-    for (let t = openMin; t + slotStep <= closeMin; t += slotStep) {
-      const slotTime = formatMinutesToTime(t);
-      if (!occupied.has(slotTime)) {
-        slots.push(slotTime);
-      }
-    }
-    return slots;
+    const busy = [...this.bookings.values()]
+      .filter(
+        (b) => b.businessId === businessId && b.status === 'confirmed' && b.id !== excludeBookingId,
+      )
+      .map((b) => ({ start: new Date(b.startsAt), durationMinutes: b.durationMinutes }));
+    return computeFreeSlots(business, service.durationMinutes, date, busy);
   }
 
   public findNearestSlots(availableSlots: string[], preferredTime: string, count = 2): string[] {
@@ -187,6 +164,7 @@ export class MockBusinessStore implements BusinessStore {
       params.businessId,
       existing.serviceId,
       params.newDate,
+      existing.id,
     );
     if (!available.includes(params.newTime)) {
       throw new ConflictError(
@@ -272,6 +250,60 @@ export class MockBusinessStore implements BusinessStore {
     };
     this.handoffs.push(record);
     return { ...record };
+  }
+
+  public async createRepairRequest(params: {
+    businessId: string;
+    customerName: string;
+    callerPhone: string;
+    deviceType: string;
+    issue: string;
+  }): Promise<RepairRecord> {
+    const record: RepairRecord = {
+      ...params,
+      id: `rp_${randomUUID().slice(0, 8)}`,
+      callerPhone: normalizePhoneNumber(params.callerPhone),
+      status: 'received',
+      createdAt: new Date().toISOString(),
+    };
+    this.repairs.push(record);
+    return { ...record };
+  }
+
+  public async findRepairRequests(businessId: string, callerPhone: string): Promise<RepairRecord[]> {
+    const phone = normalizePhoneNumber(callerPhone);
+    return this.repairs.filter((r) => r.businessId === businessId && r.callerPhone === phone);
+  }
+
+  public async saveCallbackRequest(params: {
+    businessId: string;
+    callSid: string;
+    callerPhone: string;
+    reason: string;
+    preferredTime?: string;
+  }): Promise<CallbackRequestRecord> {
+    const previous = this.callbacks.get(params.callSid);
+    const preferredTime = params.preferredTime ?? previous?.preferredTime;
+    const record: CallbackRequestRecord = {
+      id: previous?.id ?? `cb_${randomUUID().slice(0, 8)}`,
+      businessId: params.businessId,
+      callSid: params.callSid,
+      callerPhone: normalizePhoneNumber(params.callerPhone),
+      reason: params.reason,
+      ...(preferredTime ? { preferredTime } : {}),
+      status: 'pending',
+      createdAt: previous?.createdAt ?? new Date().toISOString(),
+    };
+    this.callbacks.set(params.callSid, record);
+    return { ...record };
+  }
+
+  public getCallbackRequests(): CallbackRequestRecord[] {
+    return [...this.callbacks.values()];
+  }
+
+  public getRepairRequests(): RepairRecord[] {
+    return [...this.repairs];
   }
 
   public getBookingHistory(): BookingHistoryRecord[] {

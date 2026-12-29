@@ -14,6 +14,10 @@ const EnvSchema = z.object({
   GEMINI_API_KEY: z.string().optional(),
   GOOGLE_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.string().min(1).default('gemini-3.1-flash-lite'),
+  GEMINI_FALLBACK_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  /** `relay` uses ConversationRelay (upgraded accounts); `gather` also works on trial. */
+  VOICE_MODE: z.enum(['relay', 'gather']).optional(),
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).optional(),
   DATABASE_URL: z.string().optional(),
   DB_USER: z.string().optional(),
   DB_PASSWORD: z.string().optional(),
@@ -38,8 +42,10 @@ export type AppEnv = z.infer<typeof EnvSchema> & {
   resolvedDatabaseUrl?: string;
 };
 
-export function loadEnv(): AppEnv {
-  const parsed = EnvSchema.safeParse(process.env);
+export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
+  // A blank line such as `PUBLIC_BASE_URL=` means "not set", not an invalid value.
+  const provided = Object.fromEntries(Object.entries(source).filter(([, value]) => value !== ''));
+  const parsed = EnvSchema.safeParse(provided);
   if (!parsed.success) {
     throw new Error(`Invalid environment configuration: ${parsed.error.message}`);
   }
@@ -56,6 +62,17 @@ export function loadEnv(): AppEnv {
     const password = encodeURIComponent(data.DB_PASSWORD ?? '');
     const port = data.DB_PORT ?? 3306;
     resolvedDatabaseUrl = `mysql://${user}:${password}@${data.DB_HOST}:${port}/${data.DB_NAME}`;
+  }
+
+  if (data.NODE_ENV === 'production') {
+    const problems = [
+      ...(resolvedDatabaseUrl ? [] : ['DATABASE_URL is required']),
+      ...(data.TWILIO_AUTH_TOKEN ? [] : ['TWILIO_AUTH_TOKEN is required']),
+      ...(data.TWILIO_VALIDATE_SIGNATURE ? [] : ['TWILIO_VALIDATE_SIGNATURE must be true']),
+    ];
+    if (problems.length > 0) {
+      throw new Error(`Invalid production configuration: ${problems.join('; ')}`);
+    }
   }
 
   return {

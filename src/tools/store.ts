@@ -1,5 +1,5 @@
 import type { BusinessConfig, ServiceDefinition } from '../types/business.js';
-import type { BookingRecord, HandoffRecord } from '../types/call.js';
+import type { BookingRecord, CallbackRequestRecord, HandoffRecord, RepairRecord } from '../types/call.js';
 
 export interface BusinessStore {
   getBusiness(businessId: string): Promise<BusinessConfig>;
@@ -35,4 +35,20 @@ export interface BusinessStore {
     summary: string;
     status?: HandoffRecord['status'];
   }): Promise<HandoffRecord>;
+  createRepairRequest(params: {
+    businessId: string;
+    customerName: string;
+    callerPhone: string;
+    deviceType: string;
+    issue: string;
+  }): Promise<RepairRecord>;
+  findRepairRequests(businessId: string, callerPhone: string): Promise<RepairRecord[]>;
+  /** One request per call: saving again updates it (for example with the preferred time). */
+  saveCallbackRequest(params: {
+    businessId: string;
+    callSid: string;
+    callerPhone: string;
+    reason: string;
+    preferredTime?: string;
+  }): Promise<CallbackRequestRecord>;
 }

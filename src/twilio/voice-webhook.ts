@@ -1,22 +1,31 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { getBusinessById, getBusinessByPhone, listBusinesses } from '../config/businesses.js';
 import type { BusinessStore } from '../tools/store.js';
+import type { BusinessConfig } from '../types/business.js';
 import { buildUrlForPath, validateTwilioWebhookSignature } from './signature.js';
 import {
   buildBusinessSelectionTwiML,
-  buildCallbackSavedTwiML,
   buildConversationRelayTwiML,
   buildStaffTransferTwiML,
   parseHandoffData,
 } from './transfer.js';
 import { logger } from '../utils/logger.js';
 import { maskPhoneNumber } from '../utils/phone.js';
+import { getErrorMessage } from '../utils/errors.js';
 
 export interface TwilioWebhookDeps {
   authToken: string;
   validateSignature: boolean;
   publicBaseUrl?: string;
   store: BusinessStore;
+  /** Set in gather mode: builds the first TwiML of the call. */
+  gatherStart?: (
+    req: FastifyRequest,
+    business: BusinessConfig,
+    callSid: string,
+    callerPhone: string,
+    greeting?: string,
+  ) => string;
 }
 
 function normalizeFormBody(body: unknown): Record<string, string> {
@@ -48,8 +57,9 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
       return reply.code(403).send('Forbidden');
     }
 
-    const toNumber = params['To'] ?? '';
-    const fromNumber = params['From'] ?? '';
+    const outbound = params['Direction']?.startsWith('outbound') ?? false;
+    const toNumber = (outbound ? params['From'] : params['To']) ?? '';
+    const fromNumber = (outbound ? params['To'] : params['From']) ?? '';
     const callSid = params['CallSid'] ?? 'unknown';
     logger.info(
       { callSid, to: maskPhoneNumber(toNumber), from: maskPhoneNumber(fromNumber) },
@@ -76,6 +86,10 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
       deps.publicBaseUrl,
     );
 
+    if (deps.gatherStart) {
+      return reply.type('text/xml').send(deps.gatherStart(req, targetBusiness, callSid, fromNumber));
+    }
+
     const xml = buildConversationRelayTwiML({
       business: targetBusiness,
       wsUrl,
@@ -96,7 +110,7 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
     const digit = Number.parseInt(rawDigit, 10);
     const safeIndex = Number.isInteger(digit) && digit >= 1 && digit <= businesses.length ? digit - 1 : 0;
     const selectedBusiness = businesses[safeIndex] ?? businesses[0]!;
-    const fromNumber = params['From'] ?? '';
+    const fromNumber = (params['Direction']?.startsWith('outbound') ? params['To'] : params['From']) ?? '';
     const callSid = params['CallSid'] ?? 'unknown';
 
     const wsUrl = buildUrlForPath(req, 'wss', '/twilio/ws', deps.publicBaseUrl);
@@ -106,6 +120,10 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
       '/twilio/handoff-action',
       deps.publicBaseUrl,
     );
+
+    if (deps.gatherStart) {
+      return reply.type('text/xml').send(deps.gatherStart(req, selectedBusiness, callSid, fromNumber));
+    }
 
     const xml = buildConversationRelayTwiML({
       business: selectedBusiness,
@@ -133,7 +151,7 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
 
     const business = getBusinessById(handoff.businessId);
     if (!business) {
-      return reply.type('text/xml').send(buildCallbackSavedTwiML(handoff.language));
+      return reply.type('text/xml').send('<Response><Hangup/></Response>');
     }
 
     logger.info(
@@ -148,7 +166,8 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
       deps.publicBaseUrl,
     );
 
-    await deps.store.createHandoff({
+    // A logging failure must not stop the caller reaching a person.
+    await record({
       businessId: business.id,
       callSid,
       callerPhone: fromNumber || '+910000000000',
@@ -156,6 +175,10 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
       summary: handoff.summary,
       status: 'requested',
     });
+
+    if (!business.staffPhone) {
+      return reply.type('text/xml').send(await callbackTwiML(req, business.id, callSid, fromNumber, handoff.reason, handoff.language));
+    }
 
     const xml = buildStaffTransferTwiML({
       staffPhone: business.staffPhone,
@@ -173,18 +196,19 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
 
     const dialStatus = (params['DialCallStatus'] ?? '').toLowerCase();
     const callSid = params['CallSid'] ?? 'unknown';
-    const fromNumber = params['From'] ?? '';
+    const fromNumber = (params['Direction']?.startsWith('outbound') ? params['To'] : params['From']) ?? '';
     const query = (req.query ?? {}) as { businessId?: string; lang?: string };
+    const business = query.businessId ? getBusinessById(query.businessId) : undefined;
 
-    if (dialStatus === 'completed' || dialStatus === 'answered') {
-      logger.info({ callSid, dialStatus }, 'Staff transfer completed');
-      if (query.businessId) {
-        await deps.store.createHandoff({
-          businessId: query.businessId,
+    if (!business || dialStatus === 'completed' || dialStatus === 'answered') {
+      logger.info({ callSid, dialStatus }, 'Staff transfer finished');
+      if (business) {
+        await record({
+          businessId: business.id,
           callSid,
           callerPhone: fromNumber || '+910000000000',
           reason: 'Transfer completed',
-          summary: `Call successfully connected to staff (${dialStatus}).`,
+          summary: `Call connected to staff (${dialStatus}).`,
           status: 'transferred',
         });
       }
@@ -192,18 +216,54 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
     }
 
     logger.warn({ callSid, dialStatus }, 'Staff unanswered; saving callback request');
-    if (query.businessId) {
-      await deps.store.createHandoff({
-        businessId: query.businessId,
-        callSid,
-        callerPhone: fromNumber || '+910000000000',
-        reason: `Staff unavailable (${dialStatus || 'no-answer'})`,
-        summary: 'Automatic callback created after unanswered transfer attempt.',
-        status: 'callback_saved',
-      });
-    }
+    const reason = `Staff unavailable (${dialStatus || 'no-answer'})`;
+    await record({
+      businessId: business.id,
+      callSid,
+      callerPhone: fromNumber || '+910000000000',
+      reason,
+      summary: 'Automatic callback after unanswered transfer.',
+      status: 'callback_saved',
+    });
+    return reply.type('text/xml').send(await callbackTwiML(req, business.id, callSid, fromNumber, reason, query.lang));
+  }
 
-    return reply.type('text/xml').send(buildCallbackSavedTwiML(query.lang));
+  async function record(entry: Parameters<BusinessStore['createHandoff']>[0]): Promise<void> {
+    try {
+      await deps.store.createHandoff(entry);
+    } catch (error) {
+      logger.error({ callSid: entry.callSid, err: getErrorMessage(error) }, 'Could not record handoff');
+    }
+  }
+
+  /** Saves the callback, then reconnects the assistant to ask when to call. */
+  async function callbackTwiML(
+    req: FastifyRequest,
+    businessId: string,
+    callSid: string,
+    fromNumber: string,
+    reason: string,
+    language?: string,
+  ): Promise<string> {
+    const business = getBusinessById(businessId)!;
+    await deps.store.saveCallbackRequest({
+      businessId,
+      callSid,
+      callerPhone: fromNumber || '+910000000000',
+      reason,
+    });
+    const welcomeGreeting =
+      language === 'en'
+        ? 'Sorry, our team could not answer. I have saved a callback request. What time should they call you?'
+        : 'Sorry, हमारी team अभी phone नहीं उठा पाई। मैंने callback request save कर ली है, आपको किस time call करें?';
+    if (deps.gatherStart) return deps.gatherStart(req, business, callSid, fromNumber, welcomeGreeting);
+    return buildConversationRelayTwiML({
+      business,
+      wsUrl: buildUrlForPath(req, 'wss', '/twilio/ws', deps.publicBaseUrl),
+      handoffActionUrl: buildUrlForPath(req, 'https', '/twilio/handoff-action', deps.publicBaseUrl),
+      welcomeGreeting,
+      customParameters: { callerPhone: fromNumber, callSid, mode: 'callback' },
+    });
   }
 
   return {

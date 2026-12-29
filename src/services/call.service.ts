@@ -12,6 +12,11 @@ export class CallService {
     return this.callRepo.ensureCall(params);
   }
 
+  /** Saved after every turn, so it survives even if the end of the call is never reported. */
+  public async saveTranscript(twilioCallSid: string, transcript: string): Promise<void> {
+    return this.callRepo.saveTranscript(twilioCallSid, transcript);
+  }
+
   public async endCall(params: {
     twilioCallSid: string;
     language?: string;

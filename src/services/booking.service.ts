@@ -66,6 +66,21 @@ export class BookingService {
       throw new NotFoundError(`Business not found: ${params.businessId}`, 'BUSINESS_NOT_FOUND');
     }
 
+    const existing = (await this.bookingRepo.findByPhone(params.businessId, params.callerPhone)).find(
+      (b) => b.id === params.bookingId,
+    );
+    if (existing) {
+      const free = await this.availabilityService.getAvailableSlots(
+        params.businessId,
+        existing.serviceId,
+        params.newDate,
+        existing.id,
+      );
+      if (!free.includes(params.newTime)) {
+        throw new ConflictError('That time is not available', 'SLOT_UNAVAILABLE');
+      }
+    }
+
     return this.bookingRepo.rescheduleAtomic({
       ...params,
       timezone: business.timezone,

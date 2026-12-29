@@ -13,9 +13,13 @@ import type {
   CallItem,
   HandoffItem,
   HealthStatus,
+  Stats,
+  CallbackItem,
+  RepairItem,
 } from './types';
+import { Manage } from './Manage';
 
-type TabKey = 'bookings' | 'history' | 'calls' | 'handoffs';
+type TabKey = 'bookings' | 'history' | 'calls' | 'handoffs' | 'callbacks' | 'repairs' | 'services';
 
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
@@ -62,6 +66,9 @@ export function App() {
   const [calls, setCalls] = useState<CallItem[]>([]);
   const [handoffs, setHandoffs] = useState<HandoffItem[]>([]);
   const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [callbacks, setCallbacks] = useState<CallbackItem[]>([]);
+  const [repairs, setRepairs] = useState<RepairItem[]>([]);
 
   const loadData = useCallback(async () => {
     if (!token) return;
@@ -75,6 +82,9 @@ export function App() {
       setCalls(data.calls);
       setHandoffs(data.handoffs);
       setHealth(data.health);
+      setStats(data.stats);
+      setCallbacks(data.callbacks);
+      setRepairs(data.repairs);
     } catch (err) {
       if (err instanceof Error && err.message === 'UNAUTHORIZED') {
         setToken(null);
@@ -175,9 +185,6 @@ export function App() {
     );
   }
 
-  const confirmedBookingsCount = bookings.filter((b) => b.status === 'confirmed').length;
-  const callbackCount = handoffs.filter((h) => h.status === 'callback_saved').length;
-
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <header className="sticky top-0 z-10 border-b border-slate-800 bg-slate-950/90 backdrop-blur">
@@ -252,23 +259,21 @@ export function App() {
           </div>
         )}
 
-        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <p className="text-xs text-slate-400">Confirmed Bookings</p>
-            <p className="mt-1 text-2xl font-semibold text-white">{confirmedBookingsCount}</p>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <p className="text-xs text-slate-400">Booking Changes</p>
-            <p className="mt-1 text-2xl font-semibold text-white">{history.length}</p>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <p className="text-xs text-slate-400">Total Calls</p>
-            <p className="mt-1 text-2xl font-semibold text-white">{calls.length}</p>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <p className="text-xs text-slate-400">Callbacks Saved</p>
-            <p className="mt-1 text-2xl font-semibold text-white">{callbackCount}</p>
-          </div>
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          {(
+            [
+              ['Total Calls', stats?.totalCalls],
+              ['Completed Calls', stats?.completedCalls],
+              ['Upcoming Appointments', stats?.upcomingBookings],
+              ['All Bookings', stats?.totalBookings],
+              ['Pending Callbacks', stats?.pendingCallbacks],
+            ] as const
+          ).map(([label, value]) => (
+            <div key={label} className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+              <p className="text-xs text-slate-400">{label}</p>
+              <p className="mt-1 text-2xl font-semibold text-white">{value ?? '—'}</p>
+            </div>
+          ))}
         </section>
 
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
@@ -278,7 +283,10 @@ export function App() {
                 ['bookings', `Bookings (${bookings.length})`],
                 ['history', `History (${history.length})`],
                 ['calls', `Call Logs (${calls.length})`],
-                ['handoffs', `Handoffs & Callbacks (${handoffs.length})`],
+                ['handoffs', `Handoffs (${handoffs.length})`],
+                ['callbacks', `Callbacks (${callbacks.length})`],
+                ['repairs', `Repairs (${repairs.length})`],
+                ['services', 'Services & Prices'],
               ] as Array<[TabKey, string]>
             ).map(([key, label]) => (
               <button
@@ -296,6 +304,18 @@ export function App() {
           </div>
 
           <div className="overflow-x-auto">
+            {(activeTab === 'callbacks' || activeTab === 'repairs' || activeTab === 'services') && (
+              <Manage
+                tab={activeTab}
+                token={token}
+                businesses={businesses}
+                callbacks={callbacks}
+                repairs={repairs}
+                onChanged={() => void loadData()}
+                onError={setError}
+              />
+            )}
+
             {activeTab === 'bookings' && (
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
@@ -374,7 +394,7 @@ export function App() {
                     <th className="px-4 py-3">Business</th>
                     <th className="px-4 py-3">Caller</th>
                     <th className="px-4 py-3">Language</th>
-                    <th className="px-4 py-3">Summary</th>
+                    <th className="px-4 py-3">Conversation</th>
                     <th className="px-4 py-3">Started</th>
                     <th className="px-4 py-3">Ended</th>
                   </tr>
@@ -392,7 +412,16 @@ export function App() {
                       <td className="px-4 py-3 text-white">{c.businessName ?? c.businessId}</td>
                       <td className="px-4 py-3 text-slate-300">{c.callerPhone ?? '—'}</td>
                       <td className="px-4 py-3 uppercase text-xs text-indigo-300">{c.language}</td>
-                      <td className="max-w-xs truncate px-4 py-3 text-slate-400">{c.summary ?? '—'}</td>
+                      <td className="max-w-md px-4 py-3 text-slate-400">
+                        {c.summary ? (
+                          <details>
+                            <summary className="cursor-pointer text-indigo-300">View conversation</summary>
+                            <div className="mt-2 whitespace-pre-line text-slate-300">{c.summary}</div>
+                          </details>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-slate-400">{formatDateTime(c.startedAt)}</td>
                       <td className="px-4 py-3 text-slate-400">{formatDateTime(c.endedAt)}</td>
                     </tr>

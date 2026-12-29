@@ -8,6 +8,7 @@ function mapBusinessRow(row: {
   phone: string;
   staffPhone: string;
   timezone: string;
+  address: string;
   hours: unknown;
   faq: unknown;
   services: Array<{
@@ -26,6 +27,7 @@ function mapBusinessRow(row: {
     phone: row.phone,
     staffPhone: row.staffPhone,
     timezone: row.timezone,
+    address: row.address,
     hours: (row.hours ?? {}) as BusinessHours,
     faqs: Array.isArray(row.faq) ? (row.faq as BusinessFaq[]) : [],
     services: row.services.map(

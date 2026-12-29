@@ -5,6 +5,9 @@ import type {
   CallItem,
   HandoffItem,
   HealthStatus,
+  Stats,
+  CallbackItem,
+  RepairItem,
 } from './types';
 
 const TOKEN_KEY = 'callpilot_dashboard_token';
@@ -59,15 +62,27 @@ export async function fetchHealth(): Promise<HealthStatus> {
   return (await res.json()) as HealthStatus;
 }
 
+export async function updateRecord(token: string, path: string, body: object): Promise<void> {
+  const res = await fetch(`/api/${path}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Update failed (${res.status})`);
+}
+
 export async function fetchDashboardData(token: string, businessId: string) {
   const qs = businessId ? `?businessId=${encodeURIComponent(businessId)}` : '';
-  const [biz, bookings, history, calls, handoffs, health] = await Promise.all([
+  const [biz, bookings, history, calls, handoffs, health, stats, callbacks, repairs] = await Promise.all([
     apiFetch<{ businesses: BusinessItem[] }>('/api/businesses', token),
     apiFetch<{ bookings: BookingItem[] }>(`/api/bookings${qs}`, token),
     apiFetch<{ history: BookingHistoryItem[] }>(`/api/booking-history${qs}`, token),
     apiFetch<{ calls: CallItem[] }>(`/api/calls${qs}`, token),
     apiFetch<{ handoffs: HandoffItem[] }>(`/api/handoffs${qs}`, token),
     fetchHealth().catch(() => null),
+    apiFetch<Stats>(`/api/stats${qs}`, token),
+    apiFetch<{ callbacks: CallbackItem[] }>(`/api/callbacks${qs}`, token),
+    apiFetch<{ repairs: RepairItem[] }>(`/api/repairs${qs}`, token),
   ]);
 
   return {
@@ -77,5 +92,8 @@ export async function fetchDashboardData(token: string, businessId: string) {
     calls: calls.calls,
     handoffs: handoffs.handoffs,
     health,
+    stats,
+    callbacks: callbacks.callbacks,
+    repairs: repairs.repairs,
   };
 }

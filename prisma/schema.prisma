@@ -30,6 +30,7 @@ model Business {
   phone      String           @unique @db.VarChar(24)
   staffPhone String           @map("staff_phone") @db.VarChar(24)
   timezone   String           @default("Asia/Kolkata") @db.VarChar(64)
+  address    String           @default("") @db.VarChar(255)
   hours      Json
   faq        Json
   createdAt  DateTime         @default(now()) @map("created_at")
@@ -38,6 +39,8 @@ model Business {
   bookings   Booking[]
   histories  BookingHistory[]
   calls      Call[]
+  repairs    RepairRequest[]
+  callbacks  CallbackRequest[]
 
   @@map("businesses")
 }
@@ -125,4 +128,49 @@ model Handoff {
 
   @@index([callId])
   @@map("handoffs")
+}
+
+enum RepairStatus {
+  received
+  in_progress
+  ready
+  delivered
+  cancelled
+}
+
+enum CallbackStatus {
+  pending
+  done
+}
+
+model RepairRequest {
+  id           String       @id @db.VarChar(64)
+  businessId   String       @map("business_id") @db.VarChar(64)
+  customerName String       @map("customer_name") @db.VarChar(120)
+  callerPhone  String       @map("caller_phone") @db.VarChar(24)
+  deviceType   String       @map("device_type") @db.VarChar(80)
+  issue        String       @db.VarChar(500)
+  status       RepairStatus @default(received)
+  createdAt    DateTime     @default(now()) @map("created_at")
+
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, callerPhone])
+  @@map("repair_requests")
+}
+
+model CallbackRequest {
+  id            String         @id @db.VarChar(64)
+  businessId    String         @map("business_id") @db.VarChar(64)
+  callSid       String         @unique @map("call_sid") @db.VarChar(64)
+  callerPhone   String         @map("caller_phone") @db.VarChar(24)
+  reason        String         @db.VarChar(255)
+  preferredTime String?        @map("preferred_time") @db.VarChar(120)
+  status        CallbackStatus @default(pending)
+  createdAt     DateTime       @default(now()) @map("created_at")
+
+  business      Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, status])
+  @@map("callback_requests")
 }

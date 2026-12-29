@@ -1,182 +1,159 @@
-import { GoogleGenAI } from '@google/genai';
-import type { LlmGenerateRequest, LlmGenerateResponse } from '../types/agent.js';
-import type { LlmProvider } from './llm-provider.js';
+import { GoogleGenAI, ThinkingLevel, type Content } from '@google/genai';
+import type {
+  AgentResponse,
+  GenerateOptions,
+  LlmProvider,
+  Message,
+  ToolDefinition,
+} from './llm-provider.js';
 import { LlmProviderError, getErrorMessage } from '../utils/errors.js';
+import { logger } from '../utils/logger.js';
 
 export interface GeminiProviderConfig {
   apiKey: string;
   model: string;
-  apiVersion?: string;
-  defaultTimeoutMs?: number;
+  /** Raced against the primary model when it is slow or failing. */
+  fallbackModel?: string;
+  hedgeAfterMs?: number;
+  timeoutMs?: number;
 }
 
-function describeError(error: unknown): string {
-  const base = getErrorMessage(error);
-  if (error instanceof Error && 'cause' in error && error.cause) {
-    return `${base} (cause: ${getErrorMessage(error.cause)})`;
+function toContent(message: Message): Content {
+  if (message.role === 'user') return { role: 'user', parts: [{ text: message.text }] };
+  if (message.role === 'tool') {
+    return {
+      role: 'user',
+      parts: message.results.map((r) => ({
+        functionResponse: { ...(r.id ? { id: r.id } : {}), name: r.name, response: r.response },
+      })),
+    };
   }
-  return base;
+  // Gemini 3 needs its own content echoed back (it carries thought signatures).
+  if (message.raw) return message.raw as Content;
+  return { role: 'model', parts: [{ text: message.text }] };
 }
 
 export class GeminiProvider implements LlmProvider {
   public readonly name = 'gemini';
   private readonly client: GoogleGenAI;
-  private readonly model: string;
-  private readonly defaultTimeoutMs: number;
 
-  constructor(config: GeminiProviderConfig) {
+  constructor(private readonly config: GeminiProviderConfig) {
     if (!config.apiKey.trim()) {
-      throw new LlmProviderError('GEMINI_API_KEY is required for GeminiProvider', 'MISSING_API_KEY');
+      throw new LlmProviderError('GEMINI_API_KEY is required', 'MISSING_API_KEY');
     }
-    this.client = new GoogleGenAI({
-      apiKey: config.apiKey,
-      apiVersion: config.apiVersion ?? 'v1beta',
-    });
-    this.model = config.model;
-    this.defaultTimeoutMs = config.defaultTimeoutMs ?? 12000;
+    this.client = new GoogleGenAI({ apiKey: config.apiKey });
   }
 
-  public async generate(request: LlmGenerateRequest): Promise<LlmGenerateResponse> {
-    const startMs = Date.now();
-    const controller = new AbortController();
-    const timeoutMs = request.timeoutMs ?? this.defaultTimeoutMs;
+  public async generateResponse(
+    messages: Message[],
+    tools: ToolDefinition[],
+    options: GenerateOptions,
+  ): Promise<AgentResponse> {
+    // An already-aborted signal never fires 'abort' again, so it has to be checked up front.
+    if (options.signal?.aborted) throw new LlmProviderError('LLM request aborted', 'ABORTED');
 
-    const onParentAbort = () => controller.abort(request.signal?.reason);
-    if (request.signal) {
-      if (request.signal.aborted) {
-        throw new LlmProviderError('LLM request aborted before start', 'ABORTED');
-      }
-      request.signal.addEventListener('abort', onParentAbort, { once: true });
-    }
-
-    const timer = setTimeout(() => controller.abort(new Error('LLM request timed out')), timeoutMs);
+    const stop = new AbortController();
+    const timeout = AbortSignal.timeout(this.config.timeoutMs ?? 15000);
+    const signal = AbortSignal.any([stop.signal, timeout, ...(options.signal ? [options.signal] : [])]);
+    const contents = messages.map(toContent);
+    const primary = this.config.model;
+    // Gemini latency varies from under a second to many seconds for identical requests. A slow
+    // request gets one backup after `hedgeAfterMs`; the third attempt is only used after errors,
+    // to spare the request quota. The first answer wins.
+    const plan = [primary, this.config.fallbackModel || primary, primary];
+    const errors: unknown[] = [];
+    let started = 0;
+    let timer: NodeJS.Timeout | undefined;
+    const startedAt = Date.now();
 
     try {
-      const contents = [
-        ...request.history.slice(-8).map((msg) => ({
-          role: msg.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: msg.content }],
-        })),
-        {
-          role: 'user',
-          parts: [
-            {
-              text: `${request.conversationSummary}\n\nLatest caller message: ${request.userMessage}`,
+      return await new Promise<AgentResponse>((resolve, reject) => {
+        const launch = (): void => {
+          const model = plan[started];
+          if (!model || signal.aborted) return;
+          started += 1;
+          clearTimeout(timer);
+          if (started === 1) timer = setTimeout(launch, this.config.hedgeAfterMs ?? 2500);
+          this.call(model, contents, tools, options.systemPrompt, signal).then(
+            (response) => {
+              logger.info({ model, ms: Date.now() - startedAt, attempts: started }, 'Model replied');
+              resolve(response);
             },
-          ],
-        },
-      ];
-
-      const response = await this.client.models.generateContent({
-        model: this.model,
-        contents,
-        config: {
-          systemInstruction: request.systemPrompt,
-          temperature: 0.1,
-          abortSignal: controller.signal,
-          ...(request.jsonMode ? { responseMimeType: 'application/json' } : {}),
-        },
+            (error: unknown) => {
+              errors.push(error);
+              if (errors.length === plan.length) reject(new AggregateError(errors));
+              else launch();
+            },
+          );
+        };
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        launch();
       });
-
-      const text = response.text?.trim() ?? '';
-      if (!text) {
-        throw new LlmProviderError('Gemini returned an empty response', 'EMPTY_RESPONSE');
-      }
-
-      return {
-        text,
-        model: this.model,
-        latencyMs: Date.now() - startMs,
-      };
     } catch (error) {
-      if (controller.signal.aborted) {
-        throw new LlmProviderError(
-          getErrorMessage(controller.signal.reason ?? 'Request aborted'),
-          'ABORTED_OR_TIMEOUT',
-        );
-      }
+      if (options.signal?.aborted) throw new LlmProviderError('LLM request aborted', 'ABORTED');
+      const reasons = error instanceof AggregateError ? error.errors : errors.length ? errors : [error];
       throw new LlmProviderError(
-        `Gemini request failed: ${describeError(error)}`,
-        'GEMINI_FAILURE',
+        `Gemini request failed: ${reasons.map((e) => getErrorMessage(e).slice(0, 160)).join(' | ')}`,
+        timeout.aborted ? 'TIMEOUT' : 'GEMINI_FAILURE',
       );
     } finally {
       clearTimeout(timer);
-      if (request.signal) {
-        request.signal.removeEventListener('abort', onParentAbort);
-      }
+      stop.abort(); // cancel the losing requests
     }
   }
 
-  public async generateStream(
-    request: LlmGenerateRequest,
-    onToken: (token: string) => void,
-  ): Promise<LlmGenerateResponse> {
-    const startMs = Date.now();
-    const controller = new AbortController();
-    const timeoutMs = request.timeoutMs ?? this.defaultTimeoutMs;
+  private async call(
+    model: string,
+    contents: Content[],
+    tools: ToolDefinition[],
+    systemPrompt: string,
+    abortSignal: AbortSignal,
+  ): Promise<AgentResponse> {
+    const response = await this.client.models.generateContent({
+      model,
+      contents,
+      config: {
+        systemInstruction: systemPrompt,
+        temperature: 0.3,
+        abortSignal,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        ...(tools.length
+          ? {
+              tools: [
+                {
+                  functionDeclarations: tools.map((t) => ({
+                    name: t.name,
+                    description: t.description,
+                    parametersJsonSchema: t.parameters,
+                  })),
+                },
+              ],
+            }
+          : {}),
+      },
+    });
 
-    const onParentAbort = () => controller.abort(request.signal?.reason);
-    if (request.signal) {
-      if (request.signal.aborted) {
-        throw new LlmProviderError('LLM stream aborted before start', 'ABORTED');
-      }
-      request.signal.addEventListener('abort', onParentAbort, { once: true });
+    const content = response.candidates?.[0]?.content;
+    const parts = content?.parts ?? [];
+    const text = parts
+      .filter((p) => p.text && !p.thought)
+      .map((p) => p.text)
+      .join('')
+      .trim();
+    const toolCalls = parts.flatMap((p) =>
+      p.functionCall?.name
+        ? [
+            {
+              ...(p.functionCall.id ? { id: p.functionCall.id } : {}),
+              name: p.functionCall.name,
+              args: p.functionCall.args ?? {},
+            },
+          ]
+        : [],
+    );
+    if (!text && toolCalls.length === 0) {
+      throw new LlmProviderError('Gemini returned an empty response', 'EMPTY_RESPONSE');
     }
-
-    const timer = setTimeout(() => controller.abort(new Error('LLM stream timed out')), timeoutMs);
-
-    try {
-      const contents = [
-        ...request.history.slice(-8).map((msg) => ({
-          role: msg.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: msg.content }],
-        })),
-        {
-          role: 'user',
-          parts: [{ text: `${request.conversationSummary}\n\nLatest caller message: ${request.userMessage}` }],
-        },
-      ];
-
-      const stream = await this.client.models.generateContentStream({
-        model: this.model,
-        contents,
-        config: {
-          systemInstruction: request.systemPrompt,
-          temperature: 0.2,
-          abortSignal: controller.signal,
-        },
-      });
-
-      let fullText = '';
-      for await (const chunk of stream) {
-        const piece = chunk.text ?? '';
-        if (piece) {
-          fullText += piece;
-          onToken(piece);
-        }
-      }
-
-      return {
-        text: fullText.trim(),
-        model: this.model,
-        latencyMs: Date.now() - startMs,
-      };
-    } catch (error) {
-      if (controller.signal.aborted) {
-        throw new LlmProviderError(
-          getErrorMessage(controller.signal.reason ?? 'Stream aborted'),
-          'ABORTED_OR_TIMEOUT',
-        );
-      }
-      throw new LlmProviderError(
-        `Gemini stream failed: ${describeError(error)}`,
-        'GEMINI_FAILURE',
-      );
-    } finally {
-      clearTimeout(timer);
-      if (request.signal) {
-        request.signal.removeEventListener('abort', onParentAbort);
-      }
-    }
+    return { text, toolCalls, raw: content, model };
   }
 }

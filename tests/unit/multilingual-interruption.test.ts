@@ -1,18 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { detectLanguage, languageToTwilioLocale } from '../../src/agent/language-manager.js';
+import { detectLanguage } from '../../src/agent/language-manager.js';
 import { InterruptionManager } from '../../src/agent/interruption-manager.js';
 import { chunkTextForStreaming, sanitizeForSpeech } from '../../src/agent/response-manager.js';
-import { VoiceAgent } from '../../src/agent/agent.js';
-import { createCallSession } from '../../src/agent/conversation-state.js';
-import { MockBusinessStore } from '../../src/tools/mock-store.js';
-import { ToolRegistry } from '../../src/tools/registry.js';
-import {
-  addDays,
-  extractTimeFromText,
-  extractWeekdayFromText,
-  formatDateInTimezone,
-  formatTimeForSpeech,
-} from '../../src/utils/time.js';
+import { replyLocale } from '../../src/config/voice.js';
+import { formatTimeForSpeech } from '../../src/utils/time.js';
 import { TurnLatencyTracker } from '../../src/utils/latency.js';
 
 describe('Stage 4 Multilingual, Switching, Streaming & Interruptions', () => {
@@ -21,29 +12,9 @@ describe('Stage 4 Multilingual, Switching, Streaming & Interruptions', () => {
     expect(detectLanguage('Mujhe kal haircut book karna hai')).toBe('hinglish');
     expect(detectLanguage('I would like to book a haircut tomorrow')).toBe('en');
 
-    expect(languageToTwilioLocale('hi')).toBe('hi-IN');
-    expect(languageToTwilioLocale('hinglish')).toBe('hi-IN');
-    expect(languageToTwilioLocale('en')).toBe('en-IN');
-  });
-
-  it('switches language mid-call during an active booking conversation', async () => {
-    const store = new MockBusinessStore();
-    const agent = new VoiceAgent({ llmProvider: null, toolRegistry: new ToolRegistry(store) });
-    const session = createCallSession({
-      callSid: 'CA_SWITCH_1',
-      businessId: 'style-studio',
-      callerPhone: '+919876543210',
-    });
-    agent.startSession(session);
-
-    const day = addDays(formatDateInTimezone(new Date(), 'Asia/Kolkata'), 2);
-    const t1 = await agent.handleUserMessage(session, 'Mujhe kal appointment chahiye');
-    expect(t1.language).toBe('hinglish');
-
-    const t2 = await agent.handleUserMessage(session, `Actually, can I get a haircut on ${day}?`);
-    expect(t2.language).toBe('en');
-    expect(session.bookingDraft.serviceId).toBe('svc-haircut');
-    expect(session.bookingDraft.date).toBe(day);
+    expect(replyLocale('Sure, which day?', 'en')).toBe('en-IN');
+    expect(replyLocale('ठीक है', 'en')).toBe('hi-IN');
+    expect(replyLocale('Theek hai', 'hinglish')).toBe('hi-IN');
   });
 
   it('cancels active turn and marks stale generation invalid on interruption', () => {
@@ -99,10 +70,4 @@ describe('Stage 4 Multilingual, Switching, Streaming & Interruptions', () => {
     expect(metrics.toolDurationMs).toBe(35);
   });
 
-  it('picks the last weekday and last time when caller corrects themselves', () => {
-    expect(extractWeekdayFromText('not Tuesday, Saturday')).toBe('saturday');
-    expect(extractWeekdayFromText('nahi Friday nahi, Monday')).toBe('monday');
-    expect(extractTimeFromText('not 11 am, make it 4 pm')).toBe('16:00');
-    expect(extractTimeFromText('10:00 nahi 14:30 chahiye')).toBe('14:30');
-  });
 });

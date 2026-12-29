@@ -5,6 +5,7 @@ import type { BusinessStore } from '../tools/store.js';
 import { BusinessRepository } from '../db/repositories/business.repository.js';
 import { BookingRepository } from '../db/repositories/booking.repository.js';
 import { CallRepository } from '../db/repositories/call.repository.js';
+import { RequestRepository } from '../db/repositories/request.repository.js';
 import { AvailabilityService } from '../services/availability.service.js';
 import { BookingService } from '../services/booking.service.js';
 import { HandoffService } from '../services/handoff.service.js';
@@ -14,6 +15,7 @@ export class PrismaBusinessStore implements BusinessStore {
   public readonly businessRepo: BusinessRepository;
   public readonly bookingRepo: BookingRepository;
   public readonly callRepo: CallRepository;
+  public readonly requestRepo: RequestRepository;
   public readonly availabilityService: AvailabilityService;
   public readonly bookingService: BookingService;
   public readonly handoffService: HandoffService;
@@ -22,6 +24,7 @@ export class PrismaBusinessStore implements BusinessStore {
     this.businessRepo = new BusinessRepository(prisma);
     this.bookingRepo = new BookingRepository(prisma);
     this.callRepo = new CallRepository(prisma);
+    this.requestRepo = new RequestRepository(prisma);
     this.availabilityService = new AvailabilityService(this.businessRepo, this.bookingRepo);
     this.bookingService = new BookingService(
       this.businessRepo,
@@ -100,5 +103,17 @@ export class PrismaBusinessStore implements BusinessStore {
     status?: HandoffRecord['status'];
   }): Promise<HandoffRecord> {
     return this.handoffService.requestHandoff(params);
+  }
+
+  public createRepairRequest(params: Parameters<BusinessStore['createRepairRequest']>[0]) {
+    return this.requestRepo.createRepair(params);
+  }
+
+  public findRepairRequests(businessId: string, callerPhone: string) {
+    return this.requestRepo.findRepairs(businessId, callerPhone);
+  }
+
+  public saveCallbackRequest(params: Parameters<BusinessStore['saveCallbackRequest']>[0]) {
+    return this.requestRepo.saveCallback(params);
   }
 }

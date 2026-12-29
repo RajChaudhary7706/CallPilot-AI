@@ -32,6 +32,10 @@ export class CallRepository {
     });
   }
 
+  public async saveTranscript(twilioCallSid: string, transcript: string): Promise<void> {
+    await this.prisma.call.updateMany({ where: { twilioCallSid }, data: { summary: transcript } });
+  }
+
   public async finishCall(params: {
     twilioCallSid: string;
     language?: string;

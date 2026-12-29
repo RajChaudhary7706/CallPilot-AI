@@ -26,6 +26,7 @@ describe('Stage 3 Twilio Voice Webhook Integration', () => {
         HOST: '127.0.0.1',
         PUBLIC_BASE_URL,
         GEMINI_MODEL: 'gemini-2.5-flash',
+        GEMINI_FALLBACK_MODEL: '',
         TWILIO_AUTH_TOKEN: TEST_AUTH_TOKEN,
         TWILIO_VALIDATE_SIGNATURE: true,
         MAX_CALL_DURATION_MS: 300000,
@@ -80,6 +81,7 @@ describe('Stage 3 Twilio Voice Webhook Integration', () => {
     expect(res.headers['content-type']).toContain('text/xml');
     expect(res.body).toContain('<ConversationRelay');
     expect(res.body).toContain('wss://demo.callpilot.example/twilio/ws');
+    expect(res.body).toContain('transcriptionLanguage="multi"');
     expect(res.body).toContain('code="hi-IN"');
     expect(res.body).toContain('code="en-IN"');
     expect(res.body).toContain('Style Studio');
@@ -147,6 +149,9 @@ describe('Stage 3 Twilio Voice Webhook Integration', () => {
 
     expect(dialRes.statusCode).toBe(200);
     expect(dialRes.body).toContain('callback');
+    // The caller is reconnected to the assistant to say when to be called.
+    expect(dialRes.body).toContain('<ConversationRelay');
+    expect(store.getCallbackRequests()).toHaveLength(1);
     expect(store.getHandoffs().some((h) => h.status === 'callback_saved')).toBe(true);
   });
 
@@ -160,6 +165,7 @@ describe('Stage 3 Twilio Voice Webhook Integration', () => {
         PORT: 3000,
         HOST: '127.0.0.1',
         GEMINI_MODEL: 'gemini-3.1-flash-lite',
+        GEMINI_FALLBACK_MODEL: '',
         TWILIO_AUTH_TOKEN: TEST_AUTH_TOKEN,
         TWILIO_VALIDATE_SIGNATURE: false,
         MAX_CALL_DURATION_MS: 300000,

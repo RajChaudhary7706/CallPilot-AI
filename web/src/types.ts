@@ -74,3 +74,32 @@ export interface HealthStatus {
   llmEnabled?: boolean;
   llmModel?: string | null;
 }
+
+export interface Stats {
+  totalCalls: number;
+  completedCalls: number;
+  upcomingBookings: number;
+  totalBookings: number;
+  pendingCallbacks: number;
+}
+
+export interface CallbackItem {
+  id: string;
+  businessName: string;
+  callerPhone: string;
+  reason: string;
+  preferredTime: string | null;
+  status: 'pending' | 'done';
+  createdAt: string;
+}
+
+export interface RepairItem {
+  id: string;
+  businessName: string;
+  customerName: string;
+  callerPhone: string;
+  deviceType: string;
+  issue: string;
+  status: 'received' | 'in_progress' | 'ready' | 'delivered' | 'cancelled';
+  createdAt: string;
+}

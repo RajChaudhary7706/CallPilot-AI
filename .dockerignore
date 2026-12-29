@@ -6,3 +6,5 @@ coverage
 !.env.example
 .git
 *.log
+**/node_modules
+**/dist

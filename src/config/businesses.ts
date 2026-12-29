@@ -1,12 +1,18 @@
+import 'dotenv/config';
 import type { BusinessConfig } from '../types/business.js';
+
+// Real numbers come from the environment. An empty staff number means "take a callback",
+// so the app never dials a number nobody has configured.
+const env = (name: string, fallback = ''): string => process.env[name]?.trim() || fallback;
 
 export const BUSINESSES: BusinessConfig[] = [
   {
     id: 'style-studio',
     name: 'Style Studio',
     category: 'salon',
-    phone: '+911100000001',
-    staffPhone: '+919800000001',
+    phone: env('SALON_PHONE_NUMBER', '+911100000001'),
+    staffPhone: env('SALON_STAFF_PHONE'),
+    address: '12, MG Road, Indiranagar, Bengaluru (demo address)',
     timezone: 'Asia/Kolkata',
     hours: {
       monday: { open: '10:00', close: '20:00' },
@@ -66,8 +72,9 @@ export const BUSINESSES: BusinessConfig[] = [
     id: 'techfix-repair',
     name: 'TechFix Repair Centre',
     category: 'repair_shop',
-    phone: '+911100000002',
-    staffPhone: '+919800000002',
+    phone: env('REPAIR_PHONE_NUMBER', '+911100000002'),
+    staffPhone: env('REPAIR_STAFF_PHONE'),
+    address: '48, Station Road, Andheri West, Mumbai (demo address)',
     timezone: 'Asia/Kolkata',
     hours: {
       monday: { open: '10:00', close: '19:00' },

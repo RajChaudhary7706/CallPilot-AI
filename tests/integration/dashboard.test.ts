@@ -27,6 +27,7 @@ describe('Stage 7 Dashboard API', () => {
         PORT: 3000,
         HOST: '127.0.0.1',
         GEMINI_MODEL: 'gemini-3.1-flash-lite',
+        GEMINI_FALLBACK_MODEL: '',
         TWILIO_VALIDATE_SIGNATURE: false,
         MAX_CALL_DURATION_MS: 300000,
         DASHBOARD_USERNAME: 'admin',
@@ -53,6 +54,15 @@ describe('Stage 7 Dashboard API', () => {
       payload: { username: 'admin', password: 'wrong' },
     });
     expect(res.statusCode).toBe(401);
+  });
+
+  it('rate limits repeated login attempts and protects edits', async () => {
+    const attempt = () =>
+      app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'x' } });
+    for (let i = 0; i < 10; i += 1) expect((await attempt()).statusCode).toBe(401);
+    expect((await attempt()).statusCode).toBe(429);
+    const edit = await app.inject({ method: 'PATCH', url: '/api/services/svc-haircut', payload: { priceInr: 1 } });
+    expect(edit.statusCode).toBe(401);
   });
 
   it('logs in and returns businesses and handoffs with valid Bearer token', async () => {

@@ -1,132 +1,89 @@
 # CallPilot AI
 
-CallPilot AI answers incoming phone calls in **Hindi, English, and Hinglish**, switches languages naturally mid-call, handles caller interruptions, executes **real validated booking operations** across multiple businesses from a single codebase, and transfers callers to human staff with automatic callback fallback.
-
----
+**Your business never misses a call.** A phone receptionist that speaks Hindi, English and Hinglish, books appointments into a real database, and hands over to a person when needed. One codebase serves several businesses (a salon and an electronics repair shop are included).
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    Caller["Customer Phone Call"] --> Twilio["Twilio Programmable Voice"]
-    Twilio --> Relay["Twilio ConversationRelay (STT / TTS)"]
-    Relay <-->|"WSS (X-Twilio-Signature)"| WS["Fastify WebSocket Server"]
-    WS --> Session["Call Session & Interruption Manager"]
-    Session --> Agent["VoiceAgent + Explicit State Machine"]
-    Agent --> LLM["LlmProvider Interface (GeminiProvider)"]
-    Agent --> Lang["Language Manager (hi / en / hinglish)"]
-    Agent --> Tools["Zod-Validated Business Tools"]
-    Tools --> Services["Service Layer (Booking / Availability / Handoff)"]
-    Services --> Repo["Prisma Repositories"]
-    Repo --> DB[("MySQL Database")]
+    Caller --> Twilio[Twilio Voice]
+    Twilio --> Relay[ConversationRelay: speech to text and back]
+    Relay <-->|signed WebSocket| Server[Fastify server]
+    Server --> Agent[VoiceAgent]
+    Agent <--> LLM[LlmProvider: Gemini tool calling]
+    Agent --> Tools[Zod-validated tools]
+    Tools --> Services[Booking and availability services]
+    Services --> DB[(MySQL via Prisma)]
 ```
 
----
+Gemini decides which tool to use and words the reply. The server decides what is allowed:
 
-## Key Features
+- **Confirmation gate.** Booking, rescheduling and cancelling run only after the caller says yes on a later turn. A "no", "wait" or "नहीं" blocks it.
+- **Identity.** The business and the caller's number come from the verified Twilio session, never from the model.
+- **No double booking.** Overlapping appointments are rejected inside a transaction that locks the business row.
+- **Emergencies.** Matched in code, in English, Hinglish and Hindi, and answered with 112 without calling the model.
+- **Failure.** If the model fails twice, the caller is transferred or a callback is saved.
 
-- **Multilingual Natural Conversation:** Automatic detection and mid-call switching between Hindi (`hi-IN`), Indian English (`en-IN`), and Hinglish.
-- **Multi-Business Support (Single Codebase):** Independent configuration and database isolation for:
-  - **Style Studio** (Salon: Haircut, Hair Spa, Facial)
-  - **TechFix Repair Centre** (Repair Shop: Mobile Repair, Laptop Repair, Screen Replacement)
-  - Automatic routing by incoming Twilio number, or brief `<Gather>` selection menu when sharing one demo number.
-- **Safe Appointment Operations:** Check availability, create booking, find existing bookings, reschedule, and cancel — all validated with Zod and protected by an explicit confirmation gate.
-- **DB-Level Concurrency Protection:** Uses Prisma transactions and a unique `slot_lock_key` (`<businessId>|<ISO_UTC>` while confirmed, `NULL` when cancelled) so two simultaneous callers can never double-book the same slot, while preserving cancelled bookings in `booking_history`.
-- **Natural Interruptions & Latency Tracking:** `InterruptionManager` uses `AbortController` + monotonic generation IDs to drop stale responses on caller interruption. Real `timeToFirstTokenMs` and `totalTurnMs` are measured and logged.
-- **Human Handoff & Safety:**
-  - Transfers to the configured staff phone number via `<Connect action>` + `<Dial>`.
-  - Saves a callback request automatically when staff is unanswered/busy.
-  - Escalates after two failed attempts.
-  - Immediately instructs callers to dial **112** for emergency or self-harm risk.
-- **Security:** HMAC `X-Twilio-Signature` validation on both HTTP webhooks and WebSocket upgrade handshakes, masked phone numbers in structured Pino logs, 5-minute max call duration cap, and strict environment-variable secrets.
+## Setup
 
----
+Requires Node.js 20+, MySQL 8 and a Gemini API key.
 
-## Tech Stack
-
-- **Runtime & Language:** Node.js 20+, TypeScript (strict mode)
-- **Server & Realtime:** Fastify, `@fastify/websocket`, `@fastify/formbody`, `ws`
-- **Telephony:** Twilio Programmable Voice & ConversationRelay (`hi-IN` & `en-IN`)
-- **AI:** Google Gemini via `@google/genai` behind a provider-independent `LlmProvider` interface
-- **Database:** MySQL 8 + Prisma ORM (`@prisma/client` v6)
-- **Validation & Logging:** Zod, Pino
-- **Testing:** Vitest (unit, Fastify injection, live WebSocket, and DB concurrency tests)
-
----
-
-## Quick Start
-
-### 1. Install dependencies
 ```bash
 npm install
+npm --prefix web install
+cp .env.example .env        # fill in the values; each is explained in the file
+npx prisma migrate deploy
+npx prisma generate
+npm run db:seed             # loads src/config/businesses.ts (overwrites prices edited in the dashboard)
+npm run build && npm run build:web
+npm start                   # server and dashboard on PORT
 ```
 
-### 2. Configure environment variables
-Copy `.env.example` to `.env` and fill in your values:
+For development use `npm run dev`. To chat in the terminal without a phone, use `npm run cli`.
+
+## Testing
+
 ```bash
-cp .env.example .env
+npm test            # unit and integration tests; the MySQL tests use DATABASE_URL
+npm run simulate    # full calls against a running server, with live Gemini and MySQL
 ```
 
-| Variable | Required | Description |
-|---|---|---|
-| `GEMINI_API_KEY` | For live AI | Google AI Studio API key |
-| `GEMINI_MODEL` | Optional | Defaults to `gemini-2.5-flash` |
-| `DATABASE_URL` | For Stage 2 MySQL | e.g. `mysql://user:pass@localhost:3306/callpilot_ai` |
-| `TWILIO_ACCOUNT_SID` | For live calls | Twilio Account SID |
-| `TWILIO_AUTH_TOKEN` | For live calls | Used to validate `X-Twilio-Signature` |
-| `TWILIO_PHONE_NUMBER` | For live calls | Incoming Twilio number |
-| `PUBLIC_BASE_URL` | For live calls | Public `https://` URL (e.g. deployed host or ngrok) |
-| `TWILIO_VALIDATE_SIGNATURE` | Optional | `true` in production |
-| `MAX_CALL_DURATION_MS` | Optional | Defaults to `300000` (5 minutes) |
+`simulate` sends Twilio-signed requests and speaks the caller's turns as text. It does not test telephony, speech recognition or voices.
 
-### 3. Set up MySQL & seed businesses
-```bash
-npm run db:generate
-npm run db:migrate -- --name init
-npm run db:seed
-```
+## Connecting a real phone number
 
-### 4. Run locally
-```bash
-# Interactive CLI simulator (works with Gemini or deterministic fallback)
-npm run cli
+1. Use an upgraded Twilio account; ConversationRelay is not available on trial accounts.
+2. In the Twilio Console, accept the Predictive and Generative AI/ML Features Addendum (Voice → Settings → Privacy & Security).
+3. Expose the server over HTTPS (for example `ngrok http <PORT>`) and set `PUBLIC_BASE_URL` to that address.
+4. Set the number's "A call comes in" webhook to `POST <PUBLIC_BASE_URL>/twilio/voice`.
+5. Set `SALON_STAFF_PHONE` and `REPAIR_STAFF_PHONE`. Without them, callers asking for a person get a callback instead.
 
-# Fastify HTTP + ConversationRelay WebSocket server
-npm run dev
-```
+With one shared number, callers press 1 for the salon or 2 for the repair shop.
 
-### 5. Run tests
-```bash
-npm test
-```
+### Trial account
 
----
+ConversationRelay needs an upgraded account. To test by phone on a trial, set `VOICE_MODE=gather`, start the server and the tunnel, then run `npm run call-me`: Twilio rings your verified number. This mode uses `<Gather>` and `<Say>`, so there is less natural voice, slower turns and weaker language switching. It is for testing only.
 
-## API & WebSocket Endpoints
+## Endpoints
 
-| Method / Protocol | Path | Description |
-|---|---|---|
-| `GET` | `/health` | Health check returning `{ status, activeCalls, timestamp }` |
-| `POST` | `/twilio/voice` | Incoming Twilio voice webhook returning `<ConversationRelay>` or `<Gather>` menu TwiML |
-| `POST` | `/twilio/select-business` | Handles shared-number business selection DTMF |
-| `POST` | `/twilio/handoff-action` | Receives `HandoffData` after WS `end` and transfers via `<Dial>` |
-| `POST` | `/twilio/dial-status` | Handles transfer status; saves callback request if unanswered |
-| `WSS` | `/twilio/ws` | Twilio ConversationRelay WebSocket (`setup`, `prompt`, `interrupt`, `dtmf`, `error` ↔ `text`, `language`, `end`) |
+| Path | Purpose |
+|---|---|
+| `GET /health` | Status, including a database ping |
+| `POST /twilio/voice`, `/twilio/select-business` | Incoming call TwiML |
+| `POST /twilio/handoff-action`, `/twilio/dial-status` | Staff transfer and callback fallback |
+| `WSS /twilio/ws` | ConversationRelay session |
+| `POST /api/auth/login`, `GET /api/*`, `PATCH /api/{services,repairs,callbacks}/:id` | Dashboard |
 
----
+## Deployment
 
-## Deployment (Docker / Public Node.js Host)
+The [Dockerfile](Dockerfile) applies migrations and starts the server. Use a host that supports WebSockets, set the variables from `.env.example` with `NODE_ENV=production`, and seed the database once.
 
-This repository includes a multi-stage [Dockerfile](Dockerfile) ready for WebSocket-capable hosts (Railway, Render, Fly.io, Google Cloud Run):
+## Limitations
 
-1. Set all production environment variables (`PUBLIC_BASE_URL=https://<your-domain>`, `TWILIO_VALIDATE_SIGNATURE=true`, `DATABASE_URL`, `GEMINI_API_KEY`, `TWILIO_AUTH_TOKEN`).
-2. Run database migrations and seed against your production MySQL instance.
-3. Point your Twilio phone number's Voice Webhook (`A call comes in`) to:
-   `POST https://<your-domain>/twilio/voice`
-4. Verify `GET https://<your-domain>/health` returns HTTP `200`.
+- Each business serves one customer at a time.
+- Model response time varies widely, especially on the Gemini free tier, which also has a low request quota.
+- Missed calls are not tracked: calls that never reach the server are invisible to it.
 
----
+## Licence
 
-## License
-
-Released under the [MIT License](LICENSE).
+[MIT](LICENSE)

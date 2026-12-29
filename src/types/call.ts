@@ -1,52 +1,12 @@
+import type { Message } from '../agent/llm-provider.js';
+
 export type SupportedLanguage = 'hi' | 'en' | 'hinglish';
-
-export type ConversationState =
-  | 'GREETING'
-  | 'BUSINESS_SELECTION'
-  | 'LANGUAGE_SELECTION'
-  | 'MAIN_MENU'
-  | 'IDENTIFY_INTENT'
-  | 'COLLECT_SERVICE'
-  | 'COLLECT_DATE'
-  | 'COLLECT_TIME'
-  | 'COLLECT_CUSTOMER_NAME'
-  | 'CONFIRM_BOOKING'
-  | 'EXECUTE_BOOKING'
-  | 'FIND_EXISTING_BOOKING'
-  | 'CONFIRM_RESCHEDULE'
-  | 'CONFIRM_CANCELLATION'
-  | 'HUMAN_HANDOFF'
-  | 'CALLBACK_REQUEST'
-  | 'COMPLETED';
-
-export type CallIntent =
-  | 'book_appointment'
-  | 'reschedule_appointment'
-  | 'cancel_appointment'
-  | 'faq_inquiry'
-  | 'list_services'
-  | 'request_human'
-  | 'emergency'
-  | 'unknown';
-
-export interface BookingDraft {
-  serviceId?: string;
-  serviceName?: string;
-  date?: string; // YYYY-MM-DD
-  time?: string; // HH:mm (24h)
-  customerName?: string;
-  targetBookingId?: string;
-  newDate?: string; // YYYY-MM-DD
-  newTime?: string; // HH:mm (24h)
-  slotAvailable?: boolean;
-  suggestedSlots?: string[];
-  confirmed?: boolean;
-}
 
 export interface PendingToolOperation {
   toolName: string;
   args: Record<string, unknown>;
-  createdAt: string;
+  /** Caller turn on which it was proposed; it can only run on a later one. */
+  turn: number;
 }
 
 export interface ChatMessage {
@@ -96,12 +56,35 @@ export interface CallSession {
   businessId: string;
   callerPhone: string;
   language: SupportedLanguage;
-  intent: CallIntent;
-  state: ConversationState;
-  bookingDraft: BookingDraft;
+  turn: number;
   pendingTool: PendingToolOperation | null;
-  lastAssistantResponse: string;
   history: ChatMessage[];
+  /** What the model sees, including tool calls and results. */
+  transcript: Message[];
   failedAttempts: number;
   startedAt: string;
+}
+
+export type RepairStatus = 'received' | 'in_progress' | 'ready' | 'delivered' | 'cancelled';
+
+export interface RepairRecord {
+  id: string;
+  businessId: string;
+  customerName: string;
+  callerPhone: string;
+  deviceType: string;
+  issue: string;
+  status: RepairStatus;
+  createdAt: string;
+}
+
+export interface CallbackRequestRecord {
+  id: string;
+  businessId: string;
+  callSid: string;
+  callerPhone: string;
+  reason: string;
+  preferredTime?: string;
+  status: 'pending' | 'done';
+  createdAt: string;
 }

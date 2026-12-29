@@ -1,11 +1,8 @@
 import type { BusinessRepository } from '../db/repositories/business.repository.js';
 import type { BookingRepository } from '../db/repositories/booking.repository.js';
 import { NotFoundError } from '../utils/errors.js';
-import {
-  formatMinutesToTime,
-  getDayOfWeek,
-  parseTimeToMinutes,
-} from '../utils/time.js';
+import { parseTimeToMinutes } from '../utils/time.js';
+import { computeFreeSlots } from './slots.js';
 
 export class AvailabilityService {
   constructor(
@@ -17,6 +14,7 @@ export class AvailabilityService {
     businessId: string,
     serviceId: string,
     date: string,
+    excludeBookingId?: string,
   ): Promise<string[]> {
     const business = await this.businessRepo.findById(businessId);
     if (!business) {
@@ -31,30 +29,8 @@ export class AvailabilityService {
       );
     }
 
-    const dayOfWeek = getDayOfWeek(date);
-    const range = business.hours[dayOfWeek];
-    if (!range) {
-      return [];
-    }
-
-    const occupied = await this.bookingRepo.findConfirmedTimesForDate(
-      businessId,
-      date,
-      business.timezone,
-    );
-
-    const openMin = parseTimeToMinutes(range.open);
-    const closeMin = parseTimeToMinutes(range.close);
-    const step = service.durationMinutes;
-
-    const slots: string[] = [];
-    for (let t = openMin; t + step <= closeMin; t += step) {
-      const slotTime = formatMinutesToTime(t);
-      if (!occupied.has(slotTime)) {
-        slots.push(slotTime);
-      }
-    }
-    return slots;
+    const busy = await this.bookingRepo.findBusyIntervals(businessId, date, excludeBookingId);
+    return computeFreeSlots(business, service.durationMinutes, date, busy);
   }
 
   public findNearestSlots(availableSlots: string[], preferredTime: string, count = 2): string[] {

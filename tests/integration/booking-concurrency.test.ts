@@ -111,4 +111,13 @@ describe.skipIf(!hasDatabase)('Stage 2 MySQL + Prisma Integration', () => {
     });
     expect(rebooked.status).toBe('confirmed');
   });
+
+  it('rejects overlapping bookings of different lengths, even when made simultaneously', async () => {
+    const base = { businessId: 'style-studio', date: testDate };
+    const results = await Promise.allSettled([
+      store.createBooking({ ...base, serviceId: 'svc-hair-spa', customerName: 'Spa', callerPhone: '+919999000001', time: '15:00' }),
+      store.createBooking({ ...base, serviceId: 'svc-haircut', customerName: 'Cut', callerPhone: '+919999000002', time: '15:30' }),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  });
 });

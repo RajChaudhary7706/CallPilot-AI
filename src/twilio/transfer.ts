@@ -1,10 +1,6 @@
 import twilio from 'twilio';
 import type { BusinessConfig } from '../types/business.js';
-import {
-  DEFAULT_LANGUAGE_CODE,
-  VOICE_LANGUAGES,
-  buildSpeechHints,
-} from '../config/voice.js';
+import { STT, TTS_VOICES, buildSpeechHints, type VoiceLocale } from '../config/voice.js';
 import { buildGreeting } from '../agent/prompts.js';
 
 export interface HandoffPayload {
@@ -18,55 +14,33 @@ export function buildConversationRelayTwiML(params: {
   business: BusinessConfig;
   wsUrl: string;
   handoffActionUrl: string;
+  welcomeGreeting?: string;
   customParameters?: Record<string, string>;
 }): string {
   const response = new twilio.twiml.VoiceResponse();
-  const connect = response.connect({
-    action: params.handoffActionUrl,
-  });
+  const connect = response.connect({ action: params.handoffActionUrl });
 
-  const hints = buildSpeechHints(
-    params.business.services.map((s) => s.name),
-    params.business.name,
-  );
-  const welcomeGreeting = buildGreeting(params.business, 'hinglish');
-
-  // Construct ConversationRelay TwiML element using documented attributes matching Twilio SDK types.
   const relay = connect.conversationRelay({
     url: params.wsUrl,
-    welcomeGreeting,
+    welcomeGreeting: params.welcomeGreeting ?? buildGreeting(params.business, 'hinglish'),
+    ttsLanguage: 'hi-IN',
+    ttsProvider: 'ElevenLabs',
+    voice: TTS_VOICES['hi-IN'],
+    transcriptionLanguage: 'multi',
+    ...STT,
     dtmfDetection: true,
     interruptible: 'any',
-    reportInputDuringAgentSpeech: true,
-    echoPromptFiltering: true,
-    hints,
+    hints: buildSpeechHints(
+      params.business.services.map((s) => s.name),
+      params.business.name,
+    ),
   });
 
-  const hi = VOICE_LANGUAGES['hi-IN'];
-  const en = VOICE_LANGUAGES['en-IN'];
+  for (const code of Object.keys(TTS_VOICES) as VoiceLocale[]) {
+    relay.language({ code, ttsProvider: 'ElevenLabs', voice: TTS_VOICES[code] });
+  }
 
-  relay.language({
-    code: hi.code,
-    ttsProvider: hi.ttsProvider,
-    voice: hi.voice,
-    transcriptionProvider: hi.transcriptionProvider,
-    speechModel: hi.speechModel,
-  });
-
-  relay.language({
-    code: en.code,
-    ttsProvider: en.ttsProvider,
-    voice: en.voice,
-    transcriptionProvider: en.transcriptionProvider,
-    speechModel: en.speechModel,
-  });
-
-  const paramsToPass: Record<string, string> = {
-    businessId: params.business.id,
-    defaultLanguage: DEFAULT_LANGUAGE_CODE,
-    ...(params.customParameters ?? {}),
-  };
-
+  const paramsToPass = { businessId: params.business.id, ...(params.customParameters ?? {}) };
   for (const [name, value] of Object.entries(paramsToPass)) {
     relay.parameter({ name, value });
   }
@@ -117,19 +91,6 @@ export function buildStaffTransferTwiML(params: {
   });
   dial.number(params.staffPhone);
 
-  return response.toString();
-}
-
-export function buildCallbackSavedTwiML(language?: string): string {
-  const response = new twilio.twiml.VoiceResponse();
-  const isEnglish = language === 'en';
-  response.say(
-    { language: isEnglish ? 'en-IN' : 'hi-IN' },
-    isEnglish
-      ? 'Our staff is currently unavailable. We have saved a callback request and they will call you back shortly. Thank you!'
-      : 'Hamara staff abhi available nahi hai. Humne aapki callback request save kar li hai, woh jaldi call back karenge. Dhanyavaad!',
-  );
-  response.hangup();
   return response.toString();
 }
 

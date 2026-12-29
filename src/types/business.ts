@@ -35,6 +35,7 @@ export interface BusinessConfig {
   phone: string;
   staffPhone: string;
   timezone: string;
+  address: string;
   hours: BusinessHours;
   faqs: BusinessFaq[];
   services: ServiceDefinition[];

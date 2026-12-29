@@ -3,6 +3,9 @@ import WebSocket from 'ws';
 import type { FastifyInstance } from 'fastify';
 import { buildServer } from '../../src/server.js';
 import { MockBusinessStore } from '../../src/tools/mock-store.js';
+import { ToolRegistry } from '../../src/tools/registry.js';
+import { VoiceAgent } from '../../src/agent/agent.js';
+import { MockLlmProvider } from '../mocks/mock-llm-provider.js';
 
 function waitForMessages(
   ws: WebSocket,
@@ -38,12 +41,19 @@ describe('Stage 4/5 ConversationRelay Live WebSocket Flow', () => {
     store = new MockBusinessStore();
     app = await buildServer({
       store,
+      agent: new VoiceAgent({
+        llmProvider: new MockLlmProvider(['We offer Haircut, Hair Spa and Facial.']),
+        toolRegistry: new ToolRegistry(store),
+        store,
+        deferTransferToTelephony: true,
+      }),
       env: {
         NODE_ENV: 'test',
         LOG_LEVEL: 'silent',
         PORT: 0,
         HOST: '127.0.0.1',
         GEMINI_MODEL: 'gemini-2.5-flash',
+        GEMINI_FALLBACK_MODEL: '',
         TWILIO_VALIDATE_SIGNATURE: false,
         MAX_CALL_DURATION_MS: 300000,
         DASHBOARD_USERNAME: 'admin',
@@ -91,14 +101,7 @@ describe('Stage 4/5 ConversationRelay Live WebSocket Flow', () => {
     );
 
     const engMsgs = await engReplyPromise;
-    expect(
-      engMsgs.some(
-        (m) =>
-          m['type'] === 'language' &&
-          m['ttsLanguage'] === 'en-IN' &&
-          m['transcriptionLanguage'] === 'en-IN',
-      ),
-    ).toBe(true);
+    expect(engMsgs.every((m) => m['type'] !== 'text' || m['lang'] === 'en-IN')).toBe(true);
     const fullText = engMsgs
       .filter((m) => m['type'] === 'text')
       .map((m) => String(m['token'] ?? ''))
@@ -123,15 +126,9 @@ describe('Stage 4/5 ConversationRelay Live WebSocket Flow', () => {
     const endMsg = handoffMsgs.find((m) => m['type'] === 'end');
     expect(endMsg).toBeDefined();
     expect(String(endMsg?.['handoffData'] ?? '')).toContain('style-studio');
-    // Telephony handoff must NOT prematurely claim staff is unavailable before <Dial>.
-    const handoffText = handoffMsgs
-      .filter((m) => m['type'] === 'text')
-      .map((m) => String(m['token'] ?? ''))
-      .join('')
-      .toLowerCase();
-    expect(handoffText).toContain('transferring');
-    expect(handoffText).not.toContain('unavailable');
-    expect(store.getHandoffs()).toHaveLength(0);
+    // Twilio speaks the hold message itself, and nothing is recorded until it tries <Dial>.
+    expect(handoffMsgs.filter((m) => m['type'] === 'text')).toHaveLength(0);
+    expect(store.getCallbackRequests()).toHaveLength(0);
 
     ws.close();
   });

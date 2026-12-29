@@ -1,26 +1,35 @@
-import type { LlmGenerateRequest, LlmGenerateResponse } from '../../src/types/agent.js';
-import type { LlmProvider } from '../../src/agent/llm-provider.js';
+import type { AgentResponse, LlmProvider, Message, ToolDefinition } from '../../src/agent/llm-provider.js';
 
+type Step = string | { tool: string; args?: Record<string, unknown> } | Error;
+
+/** Plays back a fixed script of model responses, so guardrails can be tested exactly. */
 export class MockLlmProvider implements LlmProvider {
   public readonly name = 'mock';
-  private queue: string[];
-  public readonly calls: LlmGenerateRequest[] = [];
+  public readonly calls: Array<{ messages: Message[]; tools: string[]; systemPrompt: string }> = [];
 
-  constructor(responses: Array<string | Record<string, unknown>> = []) {
-    this.queue = responses.map((r) => (typeof r === 'string' ? r : JSON.stringify(r)));
+  constructor(private readonly steps: Step[] = []) {}
+
+  public push(...steps: Step[]): void {
+    this.steps.push(...steps);
   }
 
-  public enqueue(response: string | Record<string, unknown>): void {
-    this.queue.push(typeof response === 'string' ? response : JSON.stringify(response));
+  public async generateResponse(
+    messages: Message[],
+    tools: ToolDefinition[],
+    options: { systemPrompt: string },
+  ): Promise<AgentResponse> {
+    this.calls.push({ messages: [...messages], tools: tools.map((t) => t.name), systemPrompt: options.systemPrompt });
+    const step = this.steps.shift();
+    if (step === undefined) throw new Error('Mock script exhausted');
+    if (step instanceof Error) throw step;
+    return typeof step === 'string'
+      ? { text: step, toolCalls: [], model: 'mock' }
+      : { text: '', toolCalls: [{ name: step.tool, args: step.args ?? {} }], model: 'mock' };
   }
 
-  public async generate(request: LlmGenerateRequest): Promise<LlmGenerateResponse> {
-    this.calls.push(request);
-    const next = this.queue.shift() ?? JSON.stringify({ intent: 'unknown' });
-    return {
-      text: next,
-      model: 'mock-model',
-      latencyMs: 5,
-    };
+  /** Response of the most recent tool call. */
+  public lastToolResponse(): Record<string, unknown> {
+    const message = [...(this.calls.at(-1)?.messages ?? [])].reverse().find((m) => m.role === 'tool');
+    return message?.role === 'tool' ? message.results[0]!.response : {};
   }
 }

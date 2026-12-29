@@ -60,12 +60,8 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
       });
       logger.info('Connected to MySQL database via Prisma');
     } catch (err) {
-      logger.warn(
-        { err: getErrorMessage(err) },
-        'MySQL connection unavailable; falling back to in-memory MockBusinessStore',
-      );
-      store = new MockBusinessStore();
-      storeType = 'mock';
+      // Never fall back to memory here: callers would hear "booked" for bookings that are not saved.
+      throw new Error(`MySQL is configured but unreachable: ${getErrorMessage(err)}`);
     }
   } else {
     store = new MockBusinessStore();
@@ -79,7 +75,12 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
       ? env.GEMINI_API_KEY
       : env.GOOGLE_API_KEY);
   const llmProvider = geminiKey
-    ? new GeminiProvider({ apiKey: geminiKey, model: env.GEMINI_MODEL })
+    ? new GeminiProvider({
+        apiKey: geminiKey,
+        model: env.GEMINI_MODEL,
+        fallbackModel: env.GEMINI_FALLBACK_MODEL,
+        ...(env.LLM_TIMEOUT_MS ? { timeoutMs: env.LLM_TIMEOUT_MS } : {}),
+      })
     : null;
 
   const agent =
@@ -87,18 +88,51 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
     new VoiceAgent({
       llmProvider,
       toolRegistry,
+      store,
       deferTransferToTelephony: true,
     });
   const sessionManager = new CallSessionManager();
 
-  app.get('/health', async () => ({
-    status: 'ok',
-    activeCalls: sessionManager.count(),
-    storeType,
-    llmEnabled: Boolean(llmProvider),
-    llmModel: llmProvider ? env.GEMINI_MODEL : null,
-    timestamp: new Date().toISOString(),
-  }));
+  app.setErrorHandler((error, req, reply) => {
+    const raised = (error as { statusCode?: number }).statusCode;
+    const statusCode = raised && raised >= 400 ? raised : 500;
+    logger.error(
+      { method: req.method, path: req.routeOptions.url, statusCode, err: getErrorMessage(error) },
+      'Request failed',
+    );
+    // A caller should hear an apology, not Twilio's generic "application error" message.
+    if (statusCode >= 500 && req.url.startsWith('/twilio/')) {
+      return reply
+        .code(200)
+        .type('text/xml')
+        .send(
+          '<Response><Say language="en-IN">Sorry, we are having a technical problem. Please call again shortly.</Say><Hangup/></Response>',
+        );
+    }
+    return reply
+      .code(statusCode)
+      .send({ error: statusCode >= 500 ? 'Internal Server Error' : getErrorMessage(error) });
+  });
+
+  app.get('/health', async (_req, reply) => {
+    let healthy = true;
+    if (prismaClient) {
+      try {
+        await prismaClient.$queryRaw`SELECT 1`;
+      } catch (err) {
+        healthy = false;
+        logger.error({ err: getErrorMessage(err) }, 'Health check database ping failed');
+      }
+    }
+    return reply.code(healthy ? 200 : 503).send({
+      status: healthy ? 'ok' : 'degraded',
+      activeCalls: sessionManager.count(),
+      storeType,
+      llmEnabled: Boolean(llmProvider),
+      llmModel: llmProvider ? env.GEMINI_MODEL : null,
+      timestamp: new Date().toISOString(),
+    });
+  });
 
   await registerTwilioRoutes(app, {
     agent,
@@ -109,6 +143,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
     validateSignature: env.TWILIO_VALIDATE_SIGNATURE,
     ...(env.PUBLIC_BASE_URL ? { publicBaseUrl: env.PUBLIC_BASE_URL } : {}),
     maxCallDurationMs: env.MAX_CALL_DURATION_MS,
+    voiceMode: env.VOICE_MODE ?? 'relay',
   });
 
   await registerDashboardRoutes(app, {
@@ -126,6 +161,19 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
 async function start(): Promise<void> {
   const env = loadEnv();
   const app = await buildServer({ env });
+
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, () => {
+      logger.info({ signal }, 'Shutting down');
+      app.close().then(
+        () => process.exit(0),
+        (err) => {
+          logger.error({ err: getErrorMessage(err) }, 'Shutdown failed');
+          process.exit(1);
+        },
+      );
+    });
+  }
 
   await app.listen({ port: env.PORT, host: env.HOST });
   logger.info(

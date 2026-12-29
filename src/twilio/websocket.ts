@@ -2,9 +2,9 @@ import type { FastifyRequest } from 'fastify';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
 import type { VoiceAgent } from '../agent/agent.js';
-import { languageToTwilioLocale } from '../agent/language-manager.js';
+import { replyLocale } from '../config/voice.js';
 import { InterruptionManager } from '../agent/interruption-manager.js';
-import { summarizeSessionForPrompt } from '../agent/conversation-state.js';
+import { formatTranscript } from '../agent/conversation-state.js';
 import { buildSilencePrompt, chunkTextForStreaming } from '../agent/response-manager.js';
 import { getBusinessById, listBusinesses } from '../config/businesses.js';
 import type { CallService } from '../services/call.service.js';
@@ -12,7 +12,7 @@ import { logger } from '../utils/logger.js';
 import { maskPhoneNumber } from '../utils/phone.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { TurnLatencyTracker } from '../utils/latency.js';
-import type { CallSessionManager } from './call-session.js';
+import type { ActiveCallHandle, CallSessionManager } from './call-session.js';
 import { validateTwilioWebSocketSignature } from './signature.js';
 
 const SetupMessageSchema = z.object({
@@ -53,6 +53,8 @@ export interface ConversationRelayWsDeps {
   validateSignature: boolean;
   publicBaseUrl?: string;
   maxCallDurationMs: number;
+  /** Say a short "one moment" if the reply takes longer than this. */
+  fillerAfterMs?: number;
 }
 
 function sendJson(socket: WebSocket, payload: Record<string, unknown>): void {
@@ -78,8 +80,98 @@ export function createConversationRelayHandler(deps: ConversationRelayWsDeps) {
     }
 
     let currentCallSid: string | null = null;
-    let lastLocaleSent: 'hi-IN' | 'en-IN' = 'hi-IN';
     let silenceCount = 0;
+    let hangUpTimer: NodeJS.Timeout | undefined;
+
+    const respond = async (handle: ActiveCallHandle, promptText: string): Promise<void> => {
+      const callSid = handle.session.callSid;
+      const latencyTracker = new TurnLatencyTracker(Date.now());
+      handle.lastSpeechEndMs = latencyTracker.speechEndMs;
+      const turnHandle = interruptionManager.beginTurn(callSid);
+      const filler = setTimeout(() => {
+        if (!interruptionManager.isCurrent(turnHandle)) return;
+        const english = handle.session.language === 'en';
+        latencyTracker.markFirstToken();
+        sendJson(socket, {
+          type: 'text',
+          token: english ? 'One moment.' : 'एक second.',
+          lang: english ? 'en-IN' : 'hi-IN',
+          last: true,
+        });
+      }, deps.fillerAfterMs ?? 1500);
+
+      try {
+        const result = await deps.agent.handleUserMessage(
+          handle.session,
+          promptText,
+          turnHandle.controller.signal,
+        );
+        clearTimeout(filler);
+
+        // Discard stale response if caller interrupted during generation.
+        if (!interruptionManager.isCurrent(turnHandle) || result.interrupted) {
+          logger.info({ callSid }, 'Discarded stale response after interruption');
+          return;
+        }
+
+        // On a transfer, Twilio speaks the "please hold" itself; sending text first would be cut off.
+        if (!result.handoffTriggered) {
+          const lang = replyLocale(result.reply, result.language);
+          const chunks = chunkTextForStreaming(result.reply, 8);
+          chunks.forEach((chunk, idx) => {
+            if (idx === 0) latencyTracker.markFirstToken();
+            sendJson(socket, { type: 'text', token: chunk, lang, last: idx === chunks.length - 1 });
+          });
+        }
+
+        deps.callService
+          ?.saveTranscript(callSid, formatTranscript(handle.session))
+          .catch((err) => logger.warn({ callSid, err: getErrorMessage(err) }, 'Failed to save transcript'));
+
+        const metrics = latencyTracker.complete();
+        logger.info(
+          {
+            callSid,
+            language: result.language,
+            tools: result.toolCalls.map((c) => c.toolName),
+            timeToFirstTokenMs: metrics.timeToFirstTokenMs,
+            totalTurnMs: metrics.totalTurnMs,
+          },
+          'Sent ConversationRelay response',
+        );
+
+        // `end` cuts off speech, so give the goodbye time to play first.
+        if (result.endCall) {
+          const speechMs = Math.min(6000, result.reply.length * 80);
+          hangUpTimer = setTimeout(() => sendJson(socket, { type: 'end' }), speechMs);
+        }
+
+        // End the relay with handoffData so Twilio runs the <Connect action> URL.
+        if (result.handoffTriggered) {
+          sendJson(socket, {
+            type: 'end',
+            handoffData: JSON.stringify({
+              reason: result.handoffReason ?? 'Caller escalated to human staff',
+              summary: result.handoffSummary ?? '',
+              businessId: handle.session.businessId,
+              language: result.language,
+            }),
+          });
+        }
+      } catch (error) {
+        if (!interruptionManager.isCurrent(turnHandle)) return;
+        logger.error({ callSid, err: getErrorMessage(error) }, 'WS prompt error');
+        sendJson(socket, {
+          type: 'text',
+          token: 'Sorry, something went wrong. Please try again in a moment.',
+          lang: 'en-IN',
+          last: true,
+        });
+      } finally {
+        clearTimeout(filler);
+        interruptionManager.finishTurn(turnHandle);
+      }
+    };
 
     socket.on('message', async (raw) => {
       let parsedJson: unknown;
@@ -114,7 +206,7 @@ export function createConversationRelayHandler(deps: ConversationRelayWsDeps) {
             : defaultBusinessId;
         const callerPhone = customParameters?.['callerPhone'] ?? from ?? '+910000000000';
 
-        deps.sessionManager.create({
+        const handle = deps.sessionManager.create({
           callSid,
           businessId,
           callerPhone,
@@ -128,6 +220,11 @@ export function createConversationRelayHandler(deps: ConversationRelayWsDeps) {
             });
             sendJson(socket, { type: 'end' });
           },
+        });
+
+        // Puts the greeting Twilio is speaking into the conversation history.
+        deps.agent.startSession(handle.session).catch((err) => {
+          logger.warn({ callSid, err: getErrorMessage(err) }, 'Failed to start session');
         });
 
         if (deps.callService) {
@@ -167,6 +264,10 @@ export function createConversationRelayHandler(deps: ConversationRelayWsDeps) {
         const parsed = DtmfMessageSchema.safeParse(parsedJson);
         if (parsed.success && currentCallSid) {
           logger.info({ callSid: currentCallSid, digit: parsed.data.digit }, 'DTMF received');
+          const handle = deps.sessionManager.get(currentCallSid);
+          if (handle && parsed.data.digit === '0') {
+            await respond(handle, 'Transfer me to a staff member');
+          }
         }
         return;
       }
@@ -210,97 +311,12 @@ export function createConversationRelayHandler(deps: ConversationRelayWsDeps) {
         }
 
         silenceCount = 0;
-        const latencyTracker = new TurnLatencyTracker(Date.now());
-        handle.lastSpeechEndMs = latencyTracker.speechEndMs;
-        const turnHandle = interruptionManager.beginTurn(currentCallSid);
-
-        try {
-          const result = await deps.agent.handleUserMessage(
-            handle.session,
-            promptText,
-            turnHandle.controller.signal,
-          );
-
-          // Discard stale response if caller interrupted during generation.
-          if (!interruptionManager.isCurrent(turnHandle)) {
-            logger.info({ callSid: currentCallSid }, 'Discarded stale response after interruption');
-            return;
-          }
-
-          const targetLocale = languageToTwilioLocale(result.language);
-          if (targetLocale !== lastLocaleSent) {
-            // Official Twilio ConversationRelay language-switch payload.
-            sendJson(socket, {
-              type: 'language',
-              ttsLanguage: targetLocale,
-              transcriptionLanguage: targetLocale,
-            });
-            lastLocaleSent = targetLocale;
-          }
-
-          // Stream sanitized text chunks to ConversationRelay.
-          const chunks = chunkTextForStreaming(result.reply, 8);
-          chunks.forEach((chunk, idx) => {
-            if (!interruptionManager.isCurrent(turnHandle)) {
-              return;
-            }
-            if (idx === 0) {
-              latencyTracker.markFirstToken();
-            }
-            sendJson(socket, {
-              type: 'text',
-              token: chunk,
-              last: idx === chunks.length - 1,
-            });
-          });
-
-          const metrics = latencyTracker.complete();
-          logger.info(
-            {
-              callSid: currentCallSid,
-              state: result.state,
-              language: result.language,
-              timeToFirstTokenMs: metrics.timeToFirstTokenMs,
-              totalTurnMs: metrics.totalTurnMs,
-              agentLatencyMs: result.latencyMs,
-            },
-            'Sent ConversationRelay response',
-          );
-
-          // If human handoff was triggered, end ConversationRelay with handoffData so Twilio runs <Connect action>.
-          if (result.handoffTriggered && interruptionManager.isCurrent(turnHandle)) {
-            sendJson(socket, {
-              type: 'end',
-              handoffData: JSON.stringify({
-                reason: result.handoffReason ?? 'Caller escalated to human staff',
-                summary:
-                  result.handoffSummary ??
-                  `State: ${result.state} | Intent: ${result.intent}`,
-                businessId: handle.session.businessId,
-                language: result.language,
-              }),
-            });
-          }
-        } catch (error) {
-          if (!interruptionManager.isCurrent(turnHandle)) {
-            return;
-          }
-          logger.error(
-            { callSid: currentCallSid, err: getErrorMessage(error) },
-            'WS prompt error',
-          );
-          sendJson(socket, {
-            type: 'text',
-            token: 'Sorry, something went wrong. Please try again in a moment.',
-            last: true,
-          });
-        } finally {
-          interruptionManager.finishTurn(turnHandle);
-        }
+        await respond(handle, promptText);
       }
     });
 
     socket.on('close', () => {
+      clearTimeout(hangUpTimer);
       if (currentCallSid) {
         const handle = deps.sessionManager.get(currentCallSid);
         if (deps.callService && handle) {
@@ -308,7 +324,7 @@ export function createConversationRelayHandler(deps: ConversationRelayWsDeps) {
             .endCall({
               twilioCallSid: currentCallSid,
               language: handle.session.language,
-              summary: summarizeSessionForPrompt(handle.session),
+              summary: formatTranscript(handle.session),
             })
             .catch((err) => {
               logger.warn({ callSid: currentCallSid, err: getErrorMessage(err) }, 'Failed to persist call end');

@@ -35,4 +35,5 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://localhost:3000/health || exit 1
 
-CMD ["node", "dist/src/server.js"]
+# Apply pending migrations, then start.
+CMD ["sh", "-c", "npx prisma migrate deploy && node dist/src/server.js"]

@@ -107,7 +107,23 @@ export async function registerDashboardRoutes(
     return user;
   }
 
+  // At most 10 login attempts per address in 15 minutes.
+  const attempts = new Map<string, { count: number; resetAt: number }>();
+  function tooManyAttempts(ip: string): boolean {
+    const now = Date.now();
+    const entry = attempts.get(ip);
+    if (!entry || entry.resetAt < now) {
+      attempts.set(ip, { count: 1, resetAt: now + 15 * 60_000 });
+      return false;
+    }
+    entry.count += 1;
+    return entry.count > 10;
+  }
+
   app.post('/api/auth/login', async (req, reply) => {
+    if (tooManyAttempts(req.ip)) {
+      return reply.code(429).send({ error: 'Too many attempts. Try again later.' });
+    }
     if (!configuredPassword) {
       return reply.code(503).send({
         error: 'Dashboard login is disabled until DASHBOARD_PASSWORD is configured.',
@@ -323,6 +339,81 @@ export async function registerDashboardRoutes(
 
     return { handoffs: [] };
   });
+
+  app.get('/api/stats', async (req, reply) => {
+    if (!requireAuth(req, reply)) return;
+    const { businessId } = (req.query ?? {}) as { businessId?: string };
+    if (!deps.prisma) {
+      return { totalCalls: 0, completedCalls: 0, upcomingBookings: 0, totalBookings: 0, pendingCallbacks: 0 };
+    }
+    const where = businessId ? { businessId } : {};
+    const [totalCalls, completedCalls, upcomingBookings, totalBookings, pendingCallbacks] = await Promise.all([
+      deps.prisma.call.count({ where }),
+      deps.prisma.call.count({ where: { ...where, endedAt: { not: null } } }),
+      deps.prisma.booking.count({ where: { ...where, status: 'confirmed', startsAt: { gt: new Date() } } }),
+      deps.prisma.booking.count({ where }),
+      deps.prisma.callbackRequest.count({ where: { ...where, status: 'pending' } }),
+    ]);
+    return { totalCalls, completedCalls, upcomingBookings, totalBookings, pendingCallbacks };
+  });
+
+  app.get('/api/callbacks', async (req, reply) => {
+    if (!requireAuth(req, reply)) return;
+    const { businessId } = (req.query ?? {}) as { businessId?: string };
+    if (!deps.prisma) return { callbacks: [] };
+    const callbacks = await deps.prisma.callbackRequest.findMany({
+      ...(businessId ? { where: { businessId } } : {}),
+      include: { business: { select: { name: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    return { callbacks: callbacks.map(({ business, ...c }) => ({ ...c, businessName: business.name })) };
+  });
+
+  app.get('/api/repairs', async (req, reply) => {
+    if (!requireAuth(req, reply)) return;
+    const { businessId } = (req.query ?? {}) as { businessId?: string };
+    if (!deps.prisma) return { repairs: [] };
+    const repairs = await deps.prisma.repairRequest.findMany({
+      ...(businessId ? { where: { businessId } } : {}),
+      include: { business: { select: { name: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    return { repairs: repairs.map(({ business, ...r }) => ({ ...r, businessName: business.name })) };
+  });
+
+  /** Validates the body and applies one staff edit. The agent reads these on the next turn. */
+  function staffUpdate<T>(
+    url: string,
+    schema: z.ZodType<T>,
+    apply: (prisma: PrismaClient, id: string, data: T) => Promise<{ count: number }>,
+  ): void {
+    app.patch(url, async (req, reply) => {
+      if (!requireAuth(req, reply)) return;
+      if (!deps.prisma) return reply.code(503).send({ error: 'Database required.' });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) return reply.code(400).send({ error: 'Invalid values.' });
+      const { count } = await apply(deps.prisma, (req.params as { id: string }).id, parsed.data);
+      return count ? { ok: true } : reply.code(404).send({ error: 'Not found.' });
+    });
+  }
+
+  staffUpdate(
+    '/api/services/:id',
+    z.strictObject({ priceInr: z.number().int().min(0).max(1_000_000) }),
+    (prisma, id, data) => prisma.service.updateMany({ where: { id }, data: { price: data.priceInr } }),
+  );
+  staffUpdate(
+    '/api/repairs/:id',
+    z.strictObject({ status: z.enum(['received', 'in_progress', 'ready', 'delivered', 'cancelled']) }),
+    (prisma, id, data) => prisma.repairRequest.updateMany({ where: { id }, data }),
+  );
+  staffUpdate(
+    '/api/callbacks/:id',
+    z.strictObject({ status: z.enum(['pending', 'done']) }),
+    (prisma, id, data) => prisma.callbackRequest.updateMany({ where: { id }, data }),
+  );
 
   // Serve built React frontend (`web/dist`) if present — zero extra runtime server needed in prod.
   const staticRoot = path.resolve(deps.staticDir ?? path.join(process.cwd(), 'web', 'dist'));

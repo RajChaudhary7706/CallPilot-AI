@@ -1,40 +1,21 @@
 import type { SupportedLanguage } from '../types/call.js';
 
-export interface TwilioLanguageVoiceConfig {
-  code: 'hi-IN' | 'en-IN';
-  ttsProvider: 'google' | 'elevenlabs' | 'amazon';
-  voice: string;
-  transcriptionProvider: 'deepgram' | 'google';
-  speechModel: string;
-}
+export type VoiceLocale = 'hi-IN' | 'en-IN';
 
 /**
- * Centralized Twilio ConversationRelay language and voice configuration.
- * Based on official Twilio ConversationRelay documentation:
- * - en-IN default TTS: ElevenLabs (mCQMfsqGDT6IDkEKR20a), STT: Deepgram nova-3-general
- * - hi-IN TTS: Google (hi-IN-Standard-A), STT: Deepgram nova-3-general
+ * Speech recognition uses Deepgram `multi`, which detects the language of each utterance, so a
+ * caller can switch mid-call. Twilio requires ElevenLabs TTS with `multi`. Replies pick a voice
+ * per message through the `lang` field.
  */
-export const VOICE_LANGUAGES: Record<'hi-IN' | 'en-IN', TwilioLanguageVoiceConfig> = {
-  'hi-IN': {
-    code: 'hi-IN',
-    ttsProvider: 'google',
-    voice: 'hi-IN-Standard-A',
-    transcriptionProvider: 'deepgram',
-    speechModel: 'nova-3-general',
-  },
-  'en-IN': {
-    code: 'en-IN',
-    ttsProvider: 'elevenlabs',
-    voice: 'mCQMfsqGDT6IDkEKR20a',
-    transcriptionProvider: 'deepgram',
-    speechModel: 'nova-3-general',
-  },
+export const TTS_VOICES: Record<VoiceLocale, string> = {
+  'hi-IN': 'IvLWq57RKibBrqZGpQrC',
+  'en-IN': 'mCQMfsqGDT6IDkEKR20a',
 };
 
-export const DEFAULT_LANGUAGE_CODE: 'hi-IN' | 'en-IN' = 'hi-IN';
+export const STT = { transcriptionProvider: 'Deepgram', speechModel: 'nova-3-general' } as const;
 
-export function getVoiceLocaleForLanguage(lang: SupportedLanguage): 'hi-IN' | 'en-IN' {
-  return lang === 'en' ? 'en-IN' : 'hi-IN';
+export function replyLocale(reply: string, language: SupportedLanguage): VoiceLocale {
+  return /[\u0900-\u097F]/.test(reply) || language !== 'en' ? 'hi-IN' : 'en-IN';
 }
 
 export function buildSpeechHints(serviceNames: string[], businessName: string): string {
