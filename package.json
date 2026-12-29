@@ -18,7 +18,8 @@
     "db:migrate": "prisma migrate dev",
     "db:seed": "tsx prisma/seed.ts",
     "simulate": "tsx scripts/simulate-call.ts",
-    "call-me": "tsx scripts/call-me.ts"
+    "call-me": "tsx scripts/call-me.ts",
+    "demo-waitlist": "tsx scripts/demo-waitlist.ts"
   },
   "engines": {
     "node": ">=20.0.0"

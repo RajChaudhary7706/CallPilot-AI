@@ -158,6 +158,16 @@ export class BookingRepository {
     }
   }
 
+  public async findUpcoming(businessId: string, timezone = 'Asia/Kolkata'): Promise<BookingRecord[]> {
+    const rows = await this.prisma.booking.findMany({
+      where: { businessId, status: 'confirmed', startsAt: { gt: new Date() } },
+      include: { service: { select: { name: true, duration: true, price: true } } },
+      orderBy: { startsAt: 'asc' },
+      take: 50,
+    });
+    return rows.map((r) => mapBookingRow(r, timezone));
+  }
+
   public async findByPhone(
     businessId: string,
     callerPhone: string,

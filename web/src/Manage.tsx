@@ -1,11 +1,12 @@
-import { updateRecord } from './api';
-import type { BusinessItem, CallbackItem, RepairItem } from './types';
+import { runAction, updateRecord } from './api';
+import type { BusinessItem, CallbackItem, RepairItem, WaitlistItem } from './types';
 
 const REPAIR_STATUSES: RepairItem['status'][] = ['received', 'in_progress', 'ready', 'delivered', 'cancelled'];
 const control = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-white';
 
 export function Manage(props: {
-  tab: 'callbacks' | 'repairs' | 'services';
+  tab: 'callbacks' | 'repairs' | 'services' | 'waitlist';
+  waitlist: WaitlistItem[];
   token: string;
   businesses: BusinessItem[];
   callbacks: CallbackItem[];
@@ -19,9 +20,21 @@ export function Manage(props: {
       .catch((err: Error) => props.onError(err.message));
 
   const rows =
-    props.tab === 'callbacks'
+    props.tab === 'waitlist'
+      ? props.waitlist.map((w) => (
+          <Row key={w.id} title={`${w.businessName} · ${w.customerName} · ${w.callerPhone}`} detail={`Wants ${w.date}`}>
+            <span className="text-xs text-slate-300">{w.status}</span>
+          </Row>
+        ))
+      : props.tab === 'callbacks'
       ? props.callbacks.map((c) => (
           <Row key={c.id} title={`${c.businessName} · ${c.callerPhone}`} detail={`${c.reason} · Call: ${c.preferredTime ?? 'any time'}`}>
+            <button
+              className={control}
+              onClick={() => void runAction(props.token, `callbacks/${c.id}/call`).then(props.onChanged).catch((e: Error) => props.onError(e.message))}
+            >
+              Call back
+            </button>
             <button className={control} onClick={() => void save(`callbacks/${c.id}`, { status: c.status === 'done' ? 'pending' : 'done' })}>
               {c.status === 'done' ? 'Done ✓' : 'Mark done'}
             </button>

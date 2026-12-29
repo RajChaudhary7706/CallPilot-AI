@@ -7,7 +7,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.j
 import { normalizePhoneNumber } from '../utils/phone.js';
 import { parseTimeToMinutes, toIsoInIndia } from '../utils/time.js';
 import { computeFreeSlots } from '../services/slots.js';
-import type { CallbackRequestRecord, RepairRecord } from '../types/call.js';
+import type { CallbackRequestRecord, RepairRecord, WaitlistRecord } from '../types/call.js';
 
 export interface MockStoreOptions {
   initialBookings?: BookingRecord[];
@@ -304,6 +304,34 @@ export class MockBusinessStore implements BusinessStore {
 
   public getRepairRequests(): RepairRecord[] {
     return [...this.repairs];
+  }
+
+  public readonly waitlist: WaitlistRecord[] = [];
+  public readonly ratings = new Map<string, number>();
+
+  public async listUpcoming(businessId: string): Promise<BookingRecord[]> {
+    return [...this.bookings.values()]
+      .filter((b) => b.businessId === businessId && b.status === 'confirmed' && new Date(b.startsAt) > new Date())
+      .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  }
+
+  public async addToWaitlist(params: Omit<WaitlistRecord, 'id' | 'status'>): Promise<WaitlistRecord> {
+    const record: WaitlistRecord = { ...params, id: `wl_${randomUUID().slice(0, 8)}`, status: 'waiting' };
+    this.waitlist.push(record);
+    return { ...record };
+  }
+
+  public async findWaiting(businessId: string, date: string): Promise<WaitlistRecord[]> {
+    return this.waitlist.filter((w) => w.businessId === businessId && w.date === date && w.status === 'waiting');
+  }
+
+  public async markWaitlist(id: string, status: WaitlistRecord['status']): Promise<void> {
+    const entry = this.waitlist.find((w) => w.id === id);
+    if (entry) entry.status = status;
+  }
+
+  public async saveRating(callSid: string, rating: number): Promise<void> {
+    this.ratings.set(callSid, rating);
   }
 
   public getBookingHistory(): BookingHistoryRecord[] {

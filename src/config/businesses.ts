@@ -129,6 +129,36 @@ export const BUSINESSES: BusinessConfig[] = [
       },
     ],
   },
+  {
+    id: 'wellness-clinic',
+    name: 'Wellness Clinic',
+    category: 'clinic',
+    phone: env('CLINIC_PHONE_NUMBER', '+911100000003'),
+    staffPhone: env('CLINIC_STAFF_PHONE'),
+    address: '7, Park Street, Koregaon Park, Pune (demo address)',
+    timezone: 'Asia/Kolkata',
+    hours: {
+      monday: { open: '09:00', close: '18:00' },
+      tuesday: { open: '09:00', close: '18:00' },
+      wednesday: { open: '09:00', close: '18:00' },
+      thursday: { open: '09:00', close: '18:00' },
+      friday: { open: '09:00', close: '18:00' },
+      saturday: { open: '09:00', close: '14:00' },
+    },
+    faqs: [
+      { question: 'payment', answer: 'We accept UPI, cards, and cash.' },
+      { question: 'reports', answer: 'Please bring any earlier medical reports to your visit.' },
+      {
+        question: 'medical advice',
+        answer: 'The receptionist only books visits and never gives medical advice; a doctor will advise at the appointment.',
+      },
+    ],
+    services: [
+      { id: 'svc-consultation', businessId: 'wellness-clinic', name: 'General Consultation', aliases: ['consultation', 'doctor', 'checkup'], durationMinutes: 30, priceInr: 500 },
+      { id: 'svc-dental', businessId: 'wellness-clinic', name: 'Dental Checkup', aliases: ['dental', 'dentist', 'teeth'], durationMinutes: 30, priceInr: 800 },
+      { id: 'svc-physio', businessId: 'wellness-clinic', name: 'Physiotherapy', aliases: ['physio'], durationMinutes: 45, priceInr: 900 },
+    ],
+  },
 ];
 
 export function getBusinessById(businessId: string): BusinessConfig | undefined {

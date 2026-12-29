@@ -10,6 +10,7 @@ import type { BusinessConfig, ServiceDefinition } from '../types/business.js';
 import type { BookingRecord, CallSession } from '../types/call.js';
 import type { ToolResult } from '../types/agent.js';
 import { isAffirmative } from './safety.js';
+import type { BookingChange } from '../services/engagement.js';
 import { isValidDateString, isValidTimeString } from '../utils/time.js';
 import { AppError, getErrorMessage } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
@@ -40,6 +41,7 @@ const SCHEMAS = {
   }),
   get_repair_status: z.object({}),
   end_call: z.object({}),
+  join_waitlist: z.object({ service, date, customerName: name }),
 } as const;
 
 type AgentToolName = keyof typeof SCHEMAS;
@@ -56,6 +58,7 @@ const DESCRIPTIONS: Record<AgentToolName, string> = {
   request_callback: 'Save that staff should call the caller back.',
   create_repair_request: 'Register a device and its problem for repair.',
   get_repair_status: "Status of the caller's registered repairs.",
+  join_waitlist: 'When the wanted day or time is full and the caller wants to be rung if it frees up.',
   end_call: 'Say goodbye and hang up. Use when the caller is finished or asks to end the call.',
 };
 
@@ -85,6 +88,7 @@ export interface ToolContext {
     endCall?: boolean;
   };
   results: ToolResult[];
+  onChange?: (change: BookingChange) => void;
 }
 
 type Response = Record<string, unknown>;
@@ -155,15 +159,20 @@ async function mutate(ctx: ToolContext, tool: string, args: Response): Promise<R
   if (tool === 'create_booking') {
     const { booking } = await run<{ booking: BookingRecord }>(ctx, 'create_booking', { ...args, callerPhone: phone });
     ctx.effects.bookingCreated = true;
+    ctx.onChange?.({ type: 'booked', business: ctx.business, booking });
     return { success: true, booked: describeBooking(booking) };
   }
+  // The old time is read first: after a move or cancellation it is free for the waitlist.
+  const freed = typeof args['bookingId'] === 'string' ? await ownBooking(ctx, args['bookingId']) : undefined;
   if (tool === 'reschedule_booking') {
     const { booking } = await run<{ booking: BookingRecord }>(ctx, 'reschedule_booking', { ...args, callerPhone: phone });
     ctx.effects.bookingRescheduled = true;
+    ctx.onChange?.({ type: 'rescheduled', business: ctx.business, booking, ...(freed ? { freed } : {}) });
     return { success: true, movedTo: describeBooking(booking) };
   }
   const { booking } = await run<{ booking: BookingRecord }>(ctx, 'cancel_booking', { ...args, callerPhone: phone });
   ctx.effects.bookingCancelled = true;
+  ctx.onChange?.({ type: 'cancelled', business: ctx.business, booking, ...(freed ? { freed } : {}) });
   return { success: true, cancelled: describeBooking(booking) };
 }
 
@@ -218,6 +227,18 @@ const HANDLERS: { [N in AgentToolName]: (ctx: ToolContext, args: z.infer<(typeof
       return { success: false, error: 'NOT_CONFIRMED: read the details back and wait for a clear yes' };
     }
     return finish(ctx);
+  },
+
+  async join_waitlist(ctx, args) {
+    const found = findService(ctx.business, args.service);
+    await ctx.store.addToWaitlist({
+      businessId: ctx.business.id,
+      serviceId: found.id,
+      date: args.date,
+      customerName: args.customerName,
+      callerPhone: ctx.session.callerPhone,
+    });
+    return { success: true };
   },
 
   async end_call(ctx) {

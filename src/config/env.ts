@@ -17,6 +17,11 @@ const EnvSchema = z.object({
   GEMINI_FALLBACK_MODEL: z.string().default('gemini-3.5-flash-lite'),
   /** `relay` uses ConversationRelay (upgraded accounts); `gather` also works on trial. */
   VOICE_MODE: z.enum(['relay', 'gather']).optional(),
+  /** e.g. `whatsapp:+14155238886` (the Twilio sandbox). Empty disables WhatsApp. */
+  TWILIO_WHATSAPP_FROM: z.string().optional(),
+  /** Callers from this number can press 9 for a report of the day. */
+  OWNER_PHONE: z.string().optional(),
+  CALL_RATING: z.enum(['true', 'false']).optional(),
   LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).optional(),
   DATABASE_URL: z.string().optional(),
   DB_USER: z.string().optional(),

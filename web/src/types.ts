@@ -51,6 +51,8 @@ export interface CallItem {
   callerPhone: string | null;
   language: string;
   summary: string | null;
+  insight: string | null;
+  rating: number | null;
   startedAt: string;
   endedAt: string | null;
 }
@@ -81,6 +83,8 @@ export interface Stats {
   upcomingBookings: number;
   totalBookings: number;
   pendingCallbacks: number;
+  afterHoursCalls: number;
+  bookedValueInr: number;
 }
 
 export interface CallbackItem {
@@ -102,4 +106,13 @@ export interface RepairItem {
   issue: string;
   status: 'received' | 'in_progress' | 'ready' | 'delivered' | 'cancelled';
   createdAt: string;
+}
+
+export interface WaitlistItem {
+  id: string;
+  businessName: string;
+  customerName: string;
+  callerPhone: string;
+  date: string;
+  status: 'waiting' | 'offered' | 'booked';
 }

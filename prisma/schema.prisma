@@ -40,6 +40,7 @@ model Business {
   histories  BookingHistory[]
   calls      Call[]
   repairs    RepairRequest[]
+  waitlist   WaitlistEntry[]
   callbacks  CallbackRequest[]
 
   @@map("businesses")
@@ -106,6 +107,8 @@ model Call {
   callerPhone   String?   @map("caller_phone") @db.VarChar(24)
   language      String    @default("hinglish") @db.VarChar(16)
   summary       String?   @db.Text
+  insight       String?   @db.VarChar(400)
+  rating        Int?
   startedAt     DateTime  @default(now()) @map("started_at")
   endedAt       DateTime? @map("ended_at")
 
@@ -173,4 +176,26 @@ model CallbackRequest {
 
   @@index([businessId, status])
   @@map("callback_requests")
+}
+
+enum WaitlistStatus {
+  waiting
+  offered
+  booked
+}
+
+model WaitlistEntry {
+  id           String         @id @db.VarChar(64)
+  businessId   String         @map("business_id") @db.VarChar(64)
+  serviceId    String         @map("service_id") @db.VarChar(64)
+  customerName String         @map("customer_name") @db.VarChar(120)
+  callerPhone  String         @map("caller_phone") @db.VarChar(24)
+  date         String         @db.VarChar(10)
+  status       WaitlistStatus @default(waiting)
+  createdAt    DateTime       @default(now()) @map("created_at")
+
+  business     Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, date, status])
+  @@map("waitlist")
 }

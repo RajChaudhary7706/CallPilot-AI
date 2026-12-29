@@ -5,7 +5,14 @@ import path from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { PrismaClient } from '@prisma/client';
-import { listBusinesses } from '../config/businesses.js';
+import { getBusinessById, listBusinesses } from '../config/businesses.js';
+import type { Engagement } from '../services/engagement.js';
+import type { LlmProvider } from '../agent/llm-provider.js';
+import { summariseCall } from '../services/insight.js';
+import { logger } from '../utils/logger.js';
+import { getErrorMessage } from '../utils/errors.js';
+import { isOpenAt } from '../services/hours.js';
+import type { BusinessHours } from '../types/business.js';
 import type { BusinessStore } from '../tools/store.js';
 import { MockBusinessStore } from '../tools/mock-store.js';
 
@@ -13,6 +20,8 @@ export interface DashboardRoutesDeps {
   store: BusinessStore;
   prisma?: PrismaClient;
   nodeEnv: 'development' | 'test' | 'production';
+  engagement?: Engagement;
+  llm?: LlmProvider | null;
   username: string;
   password?: string;
   tokenSecret?: string;
@@ -285,6 +294,8 @@ export async function registerDashboardRoutes(
           callerPhone: r.callerPhone,
           language: r.language,
           summary: r.summary,
+          insight: r.insight,
+          rating: r.rating,
           startedAt: r.startedAt.toISOString(),
           endedAt: r.endedAt ? r.endedAt.toISOString() : null,
         })),
@@ -344,7 +355,7 @@ export async function registerDashboardRoutes(
     if (!requireAuth(req, reply)) return;
     const { businessId } = (req.query ?? {}) as { businessId?: string };
     if (!deps.prisma) {
-      return { totalCalls: 0, completedCalls: 0, upcomingBookings: 0, totalBookings: 0, pendingCallbacks: 0 };
+      return { totalCalls: 0, completedCalls: 0, upcomingBookings: 0, totalBookings: 0, pendingCallbacks: 0, afterHoursCalls: 0, bookedValueInr: 0 };
     }
     const where = businessId ? { businessId } : {};
     const [totalCalls, completedCalls, upcomingBookings, totalBookings, pendingCallbacks] = await Promise.all([
@@ -354,7 +365,22 @@ export async function registerDashboardRoutes(
       deps.prisma.booking.count({ where }),
       deps.prisma.callbackRequest.count({ where: { ...where, status: 'pending' } }),
     ]);
-    return { totalCalls, completedCalls, upcomingBookings, totalBookings, pendingCallbacks };
+    const [calls, confirmed] = await Promise.all([
+      deps.prisma.call.findMany({
+        where,
+        select: { startedAt: true, business: { select: { hours: true, timezone: true } } },
+      }),
+      deps.prisma.booking.findMany({
+        where: { ...where, status: 'confirmed' },
+        select: { service: { select: { price: true } } },
+      }),
+    ]);
+    // Calls a person could not have answered, and what the assistant's bookings are worth.
+    const afterHoursCalls = calls.filter(
+      (c) => !isOpenAt(c.business.hours as BusinessHours, c.startedAt, c.business.timezone),
+    ).length;
+    const bookedValueInr = confirmed.reduce((sum, b) => sum + b.service.price, 0);
+    return { totalCalls, completedCalls, upcomingBookings, totalBookings, pendingCallbacks, afterHoursCalls, bookedValueInr };
   });
 
   app.get('/api/callbacks', async (req, reply) => {
@@ -414,6 +440,82 @@ export async function registerDashboardRoutes(
     z.strictObject({ status: z.enum(['pending', 'done']) }),
     (prisma, id, data) => prisma.callbackRequest.updateMany({ where: { id }, data }),
   );
+
+  app.get('/api/waitlist', async (req, reply) => {
+    if (!requireAuth(req, reply)) return;
+    const { businessId } = (req.query ?? {}) as { businessId?: string };
+    if (!deps.prisma) return { waitlist: [] };
+    const rows = await deps.prisma.waitlistEntry.findMany({
+      ...(businessId ? { where: { businessId } } : {}),
+      include: { business: { select: { name: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    return { waitlist: rows.map(({ business, ...w }) => ({ ...w, businessName: business.name })) };
+  });
+
+  /** A button on the dashboard that needs the database and, for calls, Twilio. */
+  function staffAction(url: string, run: (prisma: PrismaClient, id: string) => Promise<boolean>): void {
+    app.post(url, async (req, reply) => {
+      if (!requireAuth(req, reply)) return;
+      if (!deps.prisma) return reply.code(503).send({ error: 'Database required.' });
+      try {
+        const found = await run(deps.prisma, (req.params as { id: string }).id);
+        return found ? { ok: true } : reply.code(404).send({ error: 'Not found.' });
+      } catch (error) {
+        logger.warn({ path: url, err: getErrorMessage(error) }, 'Dashboard action failed');
+        return reply.code(502).send({ error: getErrorMessage(error).slice(0, 200) });
+      }
+    });
+  }
+
+  async function ring(businessId: string, phone: string, context: { greeting: string; instruction: string }) {
+    const business = getBusinessById(businessId);
+    if (!business || !deps.engagement) throw new Error('Calling is not configured');
+    await deps.engagement.ring(business, phone, context);
+  }
+
+  staffAction('/api/bookings/:id/remind', async (prisma, id) => {
+    const b = await prisma.booking.findFirst({
+      where: { id, status: 'confirmed', startsAt: { gt: new Date() } },
+      include: { service: true, business: true },
+    });
+    if (!b) return false;
+    const when = new Intl.DateTimeFormat('hi-IN', { timeZone: b.business.timezone, day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }).format(b.startsAt);
+    await ring(b.businessId, b.callerPhone, {
+      greeting: `नमस्ते ${b.customerName} जी! ${b.business.name} से reminder के लिए call किया है। आपका ${b.service.name} appointment ${when} को है। क्या आप आ पाएँगे?`,
+      instruction: `You called to remind them of appointment ${b.id}: ${b.service.name} at ${b.startsAt.toISOString()}. Ask if they are coming; if not, offer to reschedule or cancel it.`,
+    });
+    return true;
+  });
+
+  staffAction('/api/bookings/:id/cancel', async (prisma, id) => {
+    const row = await prisma.booking.findUnique({ where: { id } });
+    const business = row ? getBusinessById(row.businessId) : undefined;
+    if (!row || !business || row.status !== 'confirmed') return false;
+    const booking = await deps.store.cancelBooking({ businessId: row.businessId, bookingId: id, callerPhone: row.callerPhone });
+    // Not awaited: the WhatsApp message and waitlist call can take a few seconds.
+    void deps.engagement?.onBookingChange({ type: 'cancelled', business, booking, freed: booking });
+    return true;
+  });
+
+  staffAction('/api/callbacks/:id/call', async (prisma, id) => {
+    const c = await prisma.callbackRequest.findUnique({ where: { id }, include: { business: true } });
+    if (!c) return false;
+    await ring(c.businessId, c.callerPhone, {
+      greeting: `नमस्ते! ${c.business.name} से बोल रही हूँ। आपने call back के लिए कहा था, बताइए मैं कैसे help करूँ?`,
+      instruction: `You are returning their callback request. Reason noted: ${c.reason}.`,
+    });
+    return true;
+  });
+
+  staffAction('/api/calls/:id/summarise', async (prisma, id) => {
+    const call = await prisma.call.findUnique({ where: { id } });
+    if (!call?.summary) return false;
+    if (!deps.llm) throw new Error('No model configured');
+    await prisma.call.update({ where: { id }, data: { insight: await summariseCall(deps.llm, call.summary) } });
+    return true;
+  });
 
   // Serve built React frontend (`web/dist`) if present — zero extra runtime server needed in prod.
   const staticRoot = path.resolve(deps.staticDir ?? path.join(process.cwd(), 'web', 'dist'));

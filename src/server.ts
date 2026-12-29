@@ -15,6 +15,7 @@ import { CallSessionManager } from './twilio/call-session.js';
 import { registerTwilioRoutes } from './twilio/routes.js';
 import { registerDashboardRoutes } from './dashboard/routes.js';
 import { logger } from './utils/logger.js';
+import { createTwilioMessenger, Engagement } from './services/engagement.js';
 import { getErrorMessage } from './utils/errors.js';
 import type { PrismaClient } from '@prisma/client';
 
@@ -83,12 +84,24 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
       })
     : null;
 
+  const messenger =
+    env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_PHONE_NUMBER
+      ? createTwilioMessenger({
+          accountSid: env.TWILIO_ACCOUNT_SID,
+          authToken: env.TWILIO_AUTH_TOKEN,
+          from: env.TWILIO_PHONE_NUMBER,
+          ...(env.TWILIO_WHATSAPP_FROM ? { whatsappFrom: env.TWILIO_WHATSAPP_FROM } : {}),
+        })
+      : null;
+  const engagement = new Engagement(store, messenger, env.PUBLIC_BASE_URL);
+
   const agent =
     options.agent ??
     new VoiceAgent({
       llmProvider,
       toolRegistry,
       store,
+      engagement,
       deferTransferToTelephony: true,
     });
   const sessionManager = new CallSessionManager();
@@ -144,12 +157,17 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
     ...(env.PUBLIC_BASE_URL ? { publicBaseUrl: env.PUBLIC_BASE_URL } : {}),
     maxCallDurationMs: env.MAX_CALL_DURATION_MS,
     voiceMode: env.VOICE_MODE ?? 'relay',
+    engagement,
+    askRating: env.CALL_RATING === 'true',
+    ...(env.OWNER_PHONE ? { ownerPhone: env.OWNER_PHONE } : {}),
   });
 
   await registerDashboardRoutes(app, {
     store,
     ...(prismaClient ? { prisma: prismaClient } : {}),
     nodeEnv: env.NODE_ENV,
+    engagement,
+    llm: llmProvider,
     username: env.DASHBOARD_USERNAME,
     ...(env.DASHBOARD_PASSWORD ? { password: env.DASHBOARD_PASSWORD } : {}),
     ...(env.DASHBOARD_TOKEN_SECRET ? { tokenSecret: env.DASHBOARD_TOKEN_SECRET } : {}),

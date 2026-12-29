@@ -1,5 +1,5 @@
 import type { BusinessConfig, ServiceDefinition } from '../types/business.js';
-import type { BookingRecord, CallbackRequestRecord, HandoffRecord, RepairRecord } from '../types/call.js';
+import type { BookingRecord, CallbackRequestRecord, HandoffRecord, RepairRecord, WaitlistRecord } from '../types/call.js';
 
 export interface BusinessStore {
   getBusiness(businessId: string): Promise<BusinessConfig>;
@@ -51,4 +51,11 @@ export interface BusinessStore {
     reason: string;
     preferredTime?: string;
   }): Promise<CallbackRequestRecord>;
+  /** Confirmed appointments that have not started yet, soonest first. */
+  listUpcoming(businessId: string): Promise<BookingRecord[]>;
+  addToWaitlist(params: Omit<WaitlistRecord, 'id' | 'status'>): Promise<WaitlistRecord>;
+  /** People still waiting for this day, first come first. */
+  findWaiting(businessId: string, date: string): Promise<WaitlistRecord[]>;
+  markWaitlist(id: string, status: WaitlistRecord['status']): Promise<void>;
+  saveRating(callSid: string, rating: number): Promise<void>;
 }

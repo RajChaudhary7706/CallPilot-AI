@@ -10,7 +10,11 @@ import {
   parseHandoffData,
 } from './transfer.js';
 import { logger } from '../utils/logger.js';
-import { maskPhoneNumber } from '../utils/phone.js';
+import twilio from 'twilio';
+import type { Engagement } from '../services/engagement.js';
+import { buildOwnerReport } from '../services/owner-report.js';
+import { findKnownCaller, returningGreeting } from '../agent/caller.js';
+import { maskPhoneNumber, normalizePhoneNumber } from '../utils/phone.js';
 import { getErrorMessage } from '../utils/errors.js';
 
 export interface TwilioWebhookDeps {
@@ -18,6 +22,8 @@ export interface TwilioWebhookDeps {
   validateSignature: boolean;
   publicBaseUrl?: string;
   store: BusinessStore;
+  engagement?: Engagement;
+  ownerPhone?: string;
   /** Set in gather mode: builds the first TwiML of the call. */
   gatherStart?: (
     req: FastifyRequest,
@@ -50,6 +56,17 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
     ...(deps.publicBaseUrl ? { publicBaseUrl: deps.publicBaseUrl } : {}),
   };
 
+  const isOwner = (phone: string): boolean =>
+    Boolean(deps.ownerPhone) && normalizePhoneNumber(phone) === normalizePhoneNumber(deps.ownerPhone!);
+
+  /** Why we rang, or a welcome back; otherwise the standard greeting applies. */
+  async function greetingFor(business: BusinessConfig, callSid: string, phone: string): Promise<string | undefined> {
+    const outbound = deps.engagement?.contextFor(callSid);
+    if (outbound) return outbound.greeting;
+    const known = await findKnownCaller(deps.store, business.id, phone);
+    return known ? returningGreeting(business, known) : undefined;
+  }
+
   async function handleIncomingVoice(req: FastifyRequest, reply: FastifyReply) {
     const params = normalizeFormBody(req.body);
     if (!validateTwilioWebhookSignature(req, params, sigOpts)) {
@@ -66,14 +83,16 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
       'Incoming Twilio voice call',
     );
 
-    const matchedBusiness = getBusinessByPhone(toNumber);
+    // Calls we place ourselves already name their business.
+    const requested = (req.query as { businessId?: string } | undefined)?.businessId;
+    const matchedBusiness = (requested ? getBusinessById(requested) : undefined) ?? getBusinessByPhone(toNumber);
     const businesses = listBusinesses();
 
     // If the incoming number maps to a specific business, connect straight to ConversationRelay.
     // Otherwise (shared single Twilio demo number), present a brief business selection menu.
     if (!matchedBusiness && businesses.length > 1) {
       const actionUrl = buildUrlForPath(req, 'https', '/twilio/select-business', deps.publicBaseUrl);
-      const xml = buildBusinessSelectionTwiML({ businesses, actionUrl });
+      const xml = buildBusinessSelectionTwiML({ businesses, actionUrl, owner: isOwner(fromNumber) });
       return reply.type('text/xml').send(xml);
     }
 
@@ -86,12 +105,14 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
       deps.publicBaseUrl,
     );
 
+    const greeting = await greetingFor(targetBusiness, callSid, fromNumber);
     if (deps.gatherStart) {
-      return reply.type('text/xml').send(deps.gatherStart(req, targetBusiness, callSid, fromNumber));
+      return reply.type('text/xml').send(deps.gatherStart(req, targetBusiness, callSid, fromNumber, greeting));
     }
 
     const xml = buildConversationRelayTwiML({
       business: targetBusiness,
+      ...(greeting ? { welcomeGreeting: greeting } : {}),
       wsUrl,
       handoffActionUrl,
       customParameters: { callerPhone: fromNumber, callSid },
@@ -113,6 +134,13 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
     const fromNumber = (params['Direction']?.startsWith('outbound') ? params['To'] : params['From']) ?? '';
     const callSid = params['CallSid'] ?? 'unknown';
 
+    if (rawDigit === '9' && isOwner(fromNumber)) {
+      const response = new twilio.twiml.VoiceResponse();
+      response.say({ voice: 'Google.hi-IN-Standard-A', language: 'hi-IN' }, await buildOwnerReport(deps.store, businesses));
+      response.hangup();
+      return reply.type('text/xml').send(response.toString());
+    }
+
     const wsUrl = buildUrlForPath(req, 'wss', '/twilio/ws', deps.publicBaseUrl);
     const handoffActionUrl = buildUrlForPath(
       req,
@@ -121,12 +149,14 @@ export function createVoiceWebhookHandlers(deps: TwilioWebhookDeps) {
       deps.publicBaseUrl,
     );
 
+    const greeting = await greetingFor(selectedBusiness, callSid, fromNumber);
     if (deps.gatherStart) {
-      return reply.type('text/xml').send(deps.gatherStart(req, selectedBusiness, callSid, fromNumber));
+      return reply.type('text/xml').send(deps.gatherStart(req, selectedBusiness, callSid, fromNumber, greeting));
     }
 
     const xml = buildConversationRelayTwiML({
       business: selectedBusiness,
+      ...(greeting ? { welcomeGreeting: greeting } : {}),
       wsUrl,
       handoffActionUrl,
       customParameters: { callerPhone: fromNumber, callSid },

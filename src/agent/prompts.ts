@@ -6,6 +6,7 @@ export function buildSystemPrompt(
   business: BusinessConfig,
   language: SupportedLanguage = 'hinglish',
   now = new Date(),
+  callerName?: string | null,
 ): string {
   const replyIn =
     language === 'en'
@@ -34,7 +35,7 @@ Opening hours (closed on days not listed): ${hours}
 Services: ${business.services.map((s) => `${s.name} [${s.id}]: Rs ${s.priceInr}, ${s.durationMinutes} min`).join('; ')}
 Policies and facilities: ${business.faqs.map((f) => `${f.question}: ${f.answer}`).join(' ')}
 
-How to speak:
+${callerName ? `This caller has booked before under the name "${callerName}". Use it for new bookings without asking, unless they give another name.\n\n` : ''}How to speak:
 - One or two short, natural spoken sentences. No lists, markdown, emojis or IDs.
 - ${replyIn} This applies even if earlier turns used another language. Use feminine forms for yourself.
 - Ask for one missing detail at a time. Do not repeat the greeting.
@@ -46,6 +47,7 @@ Rules:
 - To book, reschedule or cancel, call the matching tool. It returns needs_confirmation: read the details back and ask for a yes. After the caller says yes, call confirm_action. Never say it is done until a tool result says success.
 - If the caller corrects a detail, call the tool again with the corrected values.
 - Call transfer_to_human when the caller asks for a person, has a complaint or payment dispute, or you cannot help after two tries.
+- If the time they want is full, offer the nearest free times, and if none suit, offer the waitlist (join_waitlist).
 - When the caller says they are finished, says goodbye or asks you to hang up, call end_call.
 - If there is an immediate danger to life, tell them to call 112 and do nothing else.`;
 }

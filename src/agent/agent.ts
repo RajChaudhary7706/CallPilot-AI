@@ -4,6 +4,8 @@ import type { BusinessStore } from '../tools/store.js';
 import type { AgentTurnResult } from '../types/agent.js';
 import type { BusinessConfig } from '../types/business.js';
 import type { CallSession } from '../types/call.js';
+import type { Engagement } from '../services/engagement.js';
+import { findKnownCaller, returningGreeting } from './caller.js';
 import { executeAgentTool, toolDefinitions, type ToolContext } from './agent-tools.js';
 import { appendMessage, summarizeSessionForPrompt } from './conversation-state.js';
 import { detectLanguage } from './language-manager.js';
@@ -27,6 +29,7 @@ export interface VoiceAgentOptions {
   store: BusinessStore;
   /** True on phone calls: Twilio dials the staff member after the relay session ends. */
   deferTransferToTelephony?: boolean;
+  engagement?: Engagement;
 }
 
 export class VoiceAgent {
@@ -36,7 +39,9 @@ export class VoiceAgent {
 
   public async startSession(session: CallSession): Promise<string> {
     const business = await this.options.store.getBusiness(session.businessId);
-    const greeting = buildGreeting(business, session.language);
+    const known = await findKnownCaller(this.options.store, business.id, session.callerPhone);
+    session.callerName = known?.name ?? null;
+    const greeting = known ? returningGreeting(business, known) : buildGreeting(business, session.language);
     appendMessage(session, 'assistant', greeting);
     return greeting;
   }
@@ -60,6 +65,7 @@ export class VoiceAgent {
       latestUserText: text,
       effects: {},
       results: [],
+      onChange: (change) => void this.options.engagement?.onBookingChange(change),
     };
     const done = (reply: string, extra: Partial<AgentTurnResult> = {}): AgentTurnResult => {
       const clean = sanitizeForSpeech(reply);
@@ -79,6 +85,10 @@ export class VoiceAgent {
       return done(say('Sorry, I did not catch that. Could you say it again?', 'Sorry, मुझे सुनाई नहीं दिया। क्या आप दोबारा बोलेंगे?'));
     }
 
+    if (session.callerName === undefined) {
+      const known = await findKnownCaller(this.options.store, business.id, session.callerPhone);
+      session.callerName = known?.name ?? null;
+    }
     session.turn += 1;
     session.language = detectLanguage(text, session.language);
     appendMessage(session, 'user', text);
@@ -112,7 +122,12 @@ export class VoiceAgent {
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
         const response = await llm.generateResponse(session.transcript, toolDefinitions(business), {
-          systemPrompt: buildSystemPrompt(business, session.language),
+          systemPrompt: [
+            buildSystemPrompt(business, session.language, new Date(), session.callerName),
+            this.options.engagement?.contextFor(session.callSid)?.instruction,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
           ...(signal ? { signal } : {}),
         });
         if (signal?.aborted) break;

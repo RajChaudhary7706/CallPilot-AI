@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   clearToken,
   fetchDashboardData,
+  runAction,
   getSavedToken,
   login,
   saveToken,
@@ -16,10 +17,11 @@ import type {
   Stats,
   CallbackItem,
   RepairItem,
+  WaitlistItem,
 } from './types';
 import { Manage } from './Manage';
 
-type TabKey = 'bookings' | 'history' | 'calls' | 'handoffs' | 'callbacks' | 'repairs' | 'services';
+type TabKey = 'bookings' | 'history' | 'calls' | 'handoffs' | 'callbacks' | 'repairs' | 'services' | 'waitlist';
 
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
@@ -69,6 +71,7 @@ export function App() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [callbacks, setCallbacks] = useState<CallbackItem[]>([]);
   const [repairs, setRepairs] = useState<RepairItem[]>([]);
+  const [waitlist, setWaitlist] = useState<WaitlistItem[]>([]);
 
   const loadData = useCallback(async () => {
     if (!token) return;
@@ -85,6 +88,7 @@ export function App() {
       setStats(data.stats);
       setCallbacks(data.callbacks);
       setRepairs(data.repairs);
+      setWaitlist(data.waitlist);
     } catch (err) {
       if (err instanceof Error && err.message === 'UNAUTHORIZED') {
         setToken(null);
@@ -104,9 +108,9 @@ export function App() {
     if (!token || !autoRefresh) return;
     const id = setInterval(() => {
       void loadData();
-    }, 15000);
+    }, health?.activeCalls ? 3000 : 15000);
     return () => clearInterval(id);
-  }, [token, autoRefresh, loadData]);
+  }, [token, autoRefresh, loadData, health?.activeCalls]);
 
   async function handleLogin(e: FormEvent) {
     e.preventDefault();
@@ -122,6 +126,14 @@ export function App() {
     } finally {
       setSigningIn(false);
     }
+  }
+
+  function act(path: string) {
+    if (!token) return;
+    setError('');
+    runAction(token, path)
+      .then(() => loadData())
+      .catch((err: Error) => setError(err.message));
   }
 
   function handleLogout() {
@@ -259,7 +271,7 @@ export function App() {
           </div>
         )}
 
-        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {(
             [
               ['Total Calls', stats?.totalCalls],
@@ -267,6 +279,8 @@ export function App() {
               ['Upcoming Appointments', stats?.upcomingBookings],
               ['All Bookings', stats?.totalBookings],
               ['Pending Callbacks', stats?.pendingCallbacks],
+              ['Calls Outside Business Hours', stats?.afterHoursCalls],
+              ['Value of Bookings (Rs)', stats?.bookedValueInr.toLocaleString('en-IN')],
             ] as const
           ).map(([label, value]) => (
             <div key={label} className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
@@ -287,6 +301,7 @@ export function App() {
                 ['callbacks', `Callbacks (${callbacks.length})`],
                 ['repairs', `Repairs (${repairs.length})`],
                 ['services', 'Services & Prices'],
+                ['waitlist', `Waitlist (${waitlist.length})`],
               ] as Array<[TabKey, string]>
             ).map(([key, label]) => (
               <button
@@ -304,13 +319,14 @@ export function App() {
           </div>
 
           <div className="overflow-x-auto">
-            {(activeTab === 'callbacks' || activeTab === 'repairs' || activeTab === 'services') && (
+            {(activeTab === 'callbacks' || activeTab === 'repairs' || activeTab === 'services' || activeTab === 'waitlist') && (
               <Manage
                 tab={activeTab}
                 token={token}
                 businesses={businesses}
                 callbacks={callbacks}
                 repairs={repairs}
+                waitlist={waitlist}
                 onChanged={() => void loadData()}
                 onError={setError}
               />
@@ -346,7 +362,22 @@ export function App() {
                       <td className="px-4 py-3 text-slate-300">{b.serviceName} ({b.durationMinutes}m)</td>
                       <td className="px-4 py-3 text-slate-300">{formatDateTime(b.startsAt)}</td>
                       <td className="px-4 py-3 text-slate-300">Rs {b.priceInr}</td>
-                      <td className="px-4 py-3"><StatusBadge status={b.status} /></td>
+                      <td className="px-4 py-3">
+                        <StatusBadge status={b.status} />
+                        {b.status === 'confirmed' && new Date(b.startsAt) > new Date() && (
+                          <button className="ml-2 text-xs text-indigo-300 hover:underline" onClick={() => act(`bookings/${b.id}/remind`)}>
+                            Remind by call
+                          </button>
+                        )}
+                        {b.status === 'confirmed' && (
+                          <button
+                            className="ml-2 text-xs text-rose-300 hover:underline"
+                            onClick={() => window.confirm(`Cancel ${b.customerName}'s appointment?`) && act(`bookings/${b.id}/cancel`)}
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -417,10 +448,18 @@ export function App() {
                           <details>
                             <summary className="cursor-pointer text-indigo-300">View conversation</summary>
                             <div className="mt-2 whitespace-pre-line text-slate-300">{c.summary}</div>
+                            {c.insight ? (
+                              <div className="mt-2 text-amber-200">{c.insight}</div>
+                            ) : (
+                              <button className="mt-2 text-xs text-indigo-300 hover:underline" onClick={() => act(`calls/${c.id}/summarise`)}>
+                                Summarise
+                              </button>
+                            )}
                           </details>
                         ) : (
                           '—'
                         )}
+                        {c.rating ? <div className="text-amber-300">{'★'.repeat(c.rating)}</div> : null}
                       </td>
                       <td className="px-4 py-3 text-slate-400">{formatDateTime(c.startedAt)}</td>
                       <td className="px-4 py-3 text-slate-400">{formatDateTime(c.endedAt)}</td>

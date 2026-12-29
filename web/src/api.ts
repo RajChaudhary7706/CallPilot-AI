@@ -8,6 +8,7 @@ import type {
   Stats,
   CallbackItem,
   RepairItem,
+  WaitlistItem,
 } from './types';
 
 const TOKEN_KEY = 'callpilot_dashboard_token';
@@ -71,9 +72,17 @@ export async function updateRecord(token: string, path: string, body: object): P
   if (!res.ok) throw new Error(`Update failed (${res.status})`);
 }
 
+export async function runAction(token: string, path: string): Promise<void> {
+  const res = await fetch(`/api/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `Action failed (${res.status})`);
+  }
+}
+
 export async function fetchDashboardData(token: string, businessId: string) {
   const qs = businessId ? `?businessId=${encodeURIComponent(businessId)}` : '';
-  const [biz, bookings, history, calls, handoffs, health, stats, callbacks, repairs] = await Promise.all([
+  const [biz, bookings, history, calls, handoffs, health, stats, callbacks, repairs, waitlist] = await Promise.all([
     apiFetch<{ businesses: BusinessItem[] }>('/api/businesses', token),
     apiFetch<{ bookings: BookingItem[] }>(`/api/bookings${qs}`, token),
     apiFetch<{ history: BookingHistoryItem[] }>(`/api/booking-history${qs}`, token),
@@ -83,6 +92,7 @@ export async function fetchDashboardData(token: string, businessId: string) {
     apiFetch<Stats>(`/api/stats${qs}`, token),
     apiFetch<{ callbacks: CallbackItem[] }>(`/api/callbacks${qs}`, token),
     apiFetch<{ repairs: RepairItem[] }>(`/api/repairs${qs}`, token),
+    apiFetch<{ waitlist: WaitlistItem[] }>(`/api/waitlist${qs}`, token),
   ]);
 
   return {
@@ -95,5 +105,6 @@ export async function fetchDashboardData(token: string, businessId: string) {
     stats,
     callbacks: callbacks.callbacks,
     repairs: repairs.repairs,
+    waitlist: waitlist.waitlist,
   };
 }

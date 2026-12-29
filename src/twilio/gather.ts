@@ -8,6 +8,7 @@ import type { VoiceAgent } from '../agent/agent.js';
 import { replyLocale, type VoiceLocale } from '../config/voice.js';
 import { buildGreeting } from '../agent/prompts.js';
 import { formatTranscript } from '../agent/conversation-state.js';
+import type { BusinessStore } from '../tools/store.js';
 import type { CallService } from '../services/call.service.js';
 import type { BusinessConfig } from '../types/business.js';
 import type { AgentTurnResult } from '../types/agent.js';
@@ -29,6 +30,8 @@ export interface GatherDeps {
   callService?: CallService;
   signature: SignatureValidationOptions;
   maxCallDurationMs: number;
+  store: BusinessStore;
+  askRating: boolean;
 }
 
 export function createGatherHandlers(deps: GatherDeps) {
@@ -136,6 +139,13 @@ export function createGatherHandlers(deps: GatherDeps) {
     if (result.endCall) {
       const response = new twilio.twiml.VoiceResponse();
       response.say({ voice: VOICES[locale], language: locale }, result.reply);
+      if (deps.askRating) {
+        const rate = response.gather({ input: ['dtmf'], numDigits: 1, timeout: 5, action: url(req, '/twilio/rating'), method: 'POST' });
+        rate.say(
+          { voice: VOICES[locale], language: locale },
+          result.language === 'en' ? 'Please rate this call from 1 to 5 on your keypad.' : 'इस call को 1 से 5 तक rating देने के लिए button दबाइए।',
+        );
+      }
       response.hangup();
       end(callSid);
       return response.toString();
@@ -193,5 +203,17 @@ export function createGatherHandlers(deps: GatherDeps) {
     return reply.type('text/xml').send(await answer(req, call.business, call.callSid, call.waits));
   }
 
-  return { start, handleSpeech, handleWait };
+  async function handleRating(req: FastifyRequest, reply: FastifyReply) {
+    const params = (req.body ?? {}) as Record<string, string>;
+    if (!validateTwilioWebhookSignature(req, params, deps.signature)) return reply.code(403).send('Forbidden');
+    const rating = Number(params['Digits']);
+    if (Number.isInteger(rating) && rating >= 1 && rating <= 5) {
+      await deps.store
+        .saveRating(params['CallSid'] ?? '', rating)
+        .catch((err) => logger.warn({ err: getErrorMessage(err) }, 'Failed to save rating'));
+    }
+    return reply.type('text/xml').send('<Response><Say language="hi-IN">धन्यवाद!</Say><Hangup/></Response>');
+  }
+
+  return { start, handleSpeech, handleWait, handleRating };
 }

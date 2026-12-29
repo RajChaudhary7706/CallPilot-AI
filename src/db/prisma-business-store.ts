@@ -10,6 +10,9 @@ import { AvailabilityService } from '../services/availability.service.js';
 import { BookingService } from '../services/booking.service.js';
 import { HandoffService } from '../services/handoff.service.js';
 import { NotFoundError } from '../utils/errors.js';
+import { randomUUID } from 'node:crypto';
+import { normalizePhoneNumber } from '../utils/phone.js';
+import type { WaitlistRecord } from '../types/call.js';
 
 export class PrismaBusinessStore implements BusinessStore {
   public readonly businessRepo: BusinessRepository;
@@ -20,7 +23,7 @@ export class PrismaBusinessStore implements BusinessStore {
   public readonly bookingService: BookingService;
   public readonly handoffService: HandoffService;
 
-  constructor(prisma: PrismaClient) {
+  constructor(private readonly prisma: PrismaClient) {
     this.businessRepo = new BusinessRepository(prisma);
     this.bookingRepo = new BookingRepository(prisma);
     this.callRepo = new CallRepository(prisma);
@@ -115,5 +118,33 @@ export class PrismaBusinessStore implements BusinessStore {
 
   public saveCallbackRequest(params: Parameters<BusinessStore['saveCallbackRequest']>[0]) {
     return this.requestRepo.saveCallback(params);
+  }
+
+  public async listUpcoming(businessId: string): Promise<BookingRecord[]> {
+    const business = await this.getBusiness(businessId);
+    return this.bookingRepo.findUpcoming(businessId, business.timezone);
+  }
+
+  public async addToWaitlist(params: Omit<WaitlistRecord, 'id' | 'status'>): Promise<WaitlistRecord> {
+    const { createdAt: _, ...row } = await this.prisma.waitlistEntry.create({
+      data: { ...params, id: `wl_${randomUUID().slice(0, 12)}`, callerPhone: normalizePhoneNumber(params.callerPhone) },
+    });
+    return row;
+  }
+
+  public async findWaiting(businessId: string, date: string): Promise<WaitlistRecord[]> {
+    const rows = await this.prisma.waitlistEntry.findMany({
+      where: { businessId, date, status: 'waiting' },
+      orderBy: { createdAt: 'asc' },
+    });
+    return rows.map(({ createdAt: _, ...row }) => row);
+  }
+
+  public async markWaitlist(id: string, status: WaitlistRecord['status']): Promise<void> {
+    await this.prisma.waitlistEntry.updateMany({ where: { id }, data: { status } });
+  }
+
+  public async saveRating(callSid: string, rating: number): Promise<void> {
+    await this.prisma.call.updateMany({ where: { twilioCallSid: callSid }, data: { rating } });
   }
 }

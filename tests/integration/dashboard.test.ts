@@ -80,7 +80,7 @@ describe('Stage 7 Dashboard API', () => {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(bizRes.statusCode).toBe(200);
-    expect(bizRes.json().businesses.length).toBe(2);
+    expect(bizRes.json().businesses.length).toBe(3);
 
     const handoffRes = await app.inject({
       method: 'GET',

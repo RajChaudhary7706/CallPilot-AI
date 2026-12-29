@@ -1,6 +1,6 @@
 # CallPilot AI
 
-**Your business never misses a call.** A phone receptionist that speaks Hindi, English and Hinglish, books appointments into a real database, and hands over to a person when needed. One codebase serves several businesses (a salon and an electronics repair shop are included).
+**Your business never misses a call.** A phone receptionist that speaks Hindi, English and Hinglish, books appointments into a real database, and hands over to a person when needed. One codebase serves several businesses (a salon, an electronics repair shop and a clinic are included).
 
 ## Architecture
 
@@ -23,6 +23,14 @@ Gemini decides which tool to use and words the reply. The server decides what is
 - **No double booking.** Overlapping appointments are rejected inside a transaction that locks the business row.
 - **Emergencies.** Matched in code, in English, Hinglish and Hindi, and answered with 112 without calling the model.
 - **Failure.** If the model fails twice, the caller is transferred or a callback is saved.
+
+## More features
+
+- **WhatsApp confirmations** when `TWILIO_WHATSAPP_FROM` is set.
+- **Waitlist:** a cancelled slot is offered to the next person, by call and WhatsApp (`npm run demo-waitlist` sets up a demo).
+- **Dashboard actions:** cancel, remind by call, call back, summarise a call.
+- **Owner mode:** `OWNER_PHONE` can press 9 for today's and tomorrow's appointments. It trusts caller ID, so treat it as a demo feature.
+- **Rating:** with `CALL_RATING=true`, callers rate the call from 1 to 5.
 
 ## Setup
 
@@ -58,7 +66,7 @@ npm run simulate    # full calls against a running server, with live Gemini and 
 4. Set the number's "A call comes in" webhook to `POST <PUBLIC_BASE_URL>/twilio/voice`.
 5. Set `SALON_STAFF_PHONE` and `REPAIR_STAFF_PHONE`. Without them, callers asking for a person get a callback instead.
 
-With one shared number, callers press 1 for the salon or 2 for the repair shop.
+With one shared number, callers press 1 for the salon, 2 for the repair shop or 3 for the clinic. A returning caller is greeted by name and reminded of their next appointment.
 
 ### Trial account
 

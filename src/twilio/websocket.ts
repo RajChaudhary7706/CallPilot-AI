@@ -53,6 +53,8 @@ export interface ConversationRelayWsDeps {
   validateSignature: boolean;
   publicBaseUrl?: string;
   maxCallDurationMs: number;
+  /** Set when callers are asked to rate the call with a keypad digit. */
+  saveRating?: (callSid: string, rating: number) => Promise<void>;
   /** Say a short "one moment" if the reply takes longer than this. */
   fillerAfterMs?: number;
 }
@@ -82,6 +84,7 @@ export function createConversationRelayHandler(deps: ConversationRelayWsDeps) {
     let currentCallSid: string | null = null;
     let silenceCount = 0;
     let hangUpTimer: NodeJS.Timeout | undefined;
+    let awaitingRating = false;
 
     const respond = async (handle: ActiveCallHandle, promptText: string): Promise<void> => {
       const callSid = handle.session.callSid;
@@ -142,7 +145,12 @@ export function createConversationRelayHandler(deps: ConversationRelayWsDeps) {
 
         // `end` cuts off speech, so give the goodbye time to play first.
         if (result.endCall) {
-          const speechMs = Math.min(6000, result.reply.length * 80);
+          let speechMs = Math.min(6000, result.reply.length * 80);
+          if (deps.saveRating) {
+            awaitingRating = true;
+            sendJson(socket, { type: 'text', token: ' 1 से 5 तक rating देने के लिए button दबाइए।', lang: 'hi-IN', last: true });
+            speechMs += 8000;
+          }
           hangUpTimer = setTimeout(() => sendJson(socket, { type: 'end' }), speechMs);
         }
 
@@ -265,7 +273,13 @@ export function createConversationRelayHandler(deps: ConversationRelayWsDeps) {
         if (parsed.success && currentCallSid) {
           logger.info({ callSid: currentCallSid, digit: parsed.data.digit }, 'DTMF received');
           const handle = deps.sessionManager.get(currentCallSid);
-          if (handle && parsed.data.digit === '0') {
+          const rating = Number(parsed.data.digit);
+          if (awaitingRating && rating >= 1 && rating <= 5) {
+            awaitingRating = false;
+            await deps.saveRating?.(currentCallSid, rating).catch(() => {});
+            clearTimeout(hangUpTimer);
+            sendJson(socket, { type: 'end' });
+          } else if (handle && parsed.data.digit === '0') {
             await respond(handle, 'Transfer me to a staff member');
           }
         }

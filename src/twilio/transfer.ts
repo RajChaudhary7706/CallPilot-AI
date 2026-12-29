@@ -51,6 +51,7 @@ export function buildConversationRelayTwiML(params: {
 export function buildBusinessSelectionTwiML(params: {
   businesses: BusinessConfig[];
   actionUrl: string;
+  owner?: boolean;
 }): string {
   const response = new twilio.twiml.VoiceResponse();
   const gather = response.gather({
@@ -62,7 +63,8 @@ export function buildBusinessSelectionTwiML(params: {
 
   const prompt = params.businesses
     .map((b, idx) => `Press ${idx + 1} for ${b.name}.`)
-    .join(' ');
+    .join(' ')
+    .concat(params.owner ? ' Press 9 for the owner report.' : '');
   gather.say({ language: 'en-IN' }, `Welcome to CallPilot AI. ${prompt}`);
 
   // If caller doesn't press a key, route to the first configured business.

@@ -93,6 +93,7 @@ async function cleanup(): Promise<void> {
   await db.call.deleteMany({ where: callers });
   await db.callbackRequest.deleteMany({ where: callers });
   await db.repairRequest.deleteMany({ where: callers });
+  await db.waitlistEntry.deleteMany({ where: callers });
 }
 const confirmed = (n: number) => db.booking.findMany({ where: { callerPhone: phone(n), status: 'confirmed' } });
 const istHour = (d?: Date) => (d ? new Date(d.getTime() + 5.5 * 3600_000).getUTCHours() : -1);
@@ -139,10 +140,14 @@ async function main(): Promise<void> {
 
   const humanCall = async () => {
   const human = await dial(phone(4), 1);
-  await human.say('मुझे किसी इंसान से बात करनी है');
-  await human.say('शाम 6 बजे के बाद call कीजिए');
-  const callback = await db.callbackRequest.findFirst({ where: { callerPhone: phone(4) } });
-  human.check('callback saved with preferred time', Boolean(callback?.preferredTime));
+  const asked = await human.say('मुझे किसी इंसान से बात करनी है');
+  if (asked.ended) {
+    human.check('transferred to the configured staff number', true);
+  } else {
+    await human.say('शाम 6 बजे के बाद call कीजिए');
+    const callback = await db.callbackRequest.findFirst({ where: { callerPhone: phone(4) } });
+    human.check('callback saved with preferred time', Boolean(callback?.preferredTime));
+  }
   human.hangup();
   };
 

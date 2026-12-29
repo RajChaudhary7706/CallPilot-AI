@@ -63,6 +63,8 @@ export interface CallSession {
   transcript: Message[];
   failedAttempts: number;
   startedAt: string;
+  /** From this caller's earlier bookings. `null` means looked up and unknown. */
+  callerName?: string | null;
 }
 
 export type RepairStatus = 'received' | 'in_progress' | 'ready' | 'delivered' | 'cancelled';
@@ -87,4 +89,14 @@ export interface CallbackRequestRecord {
   preferredTime?: string;
   status: 'pending' | 'done';
   createdAt: string;
+}
+
+export interface WaitlistRecord {
+  id: string;
+  businessId: string;
+  serviceId: string;
+  customerName: string;
+  callerPhone: string;
+  date: string;
+  status: 'waiting' | 'offered' | 'booked';
 }
